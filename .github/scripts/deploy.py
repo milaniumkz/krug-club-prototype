@@ -46,6 +46,7 @@ try:
     command("echo '"+SHA+"  /opt/qazaqmetal/incoming/project.zip' | sha256sum --check --status")
     for name in ('provision.py','seed_demo.py'):
         sftp.put('.github/scripts/'+name,'/opt/qazaqmetal/incoming/'+name)
+    sftp.put('platform/server/app/security.py','/opt/qazaqmetal/incoming/security-policy.py')
     command('python3 /opt/qazaqmetal/incoming/provision.py')
     command('curl -fL --retry 3 --connect-timeout 15 --max-time 120 '+shlex.quote(ASSETS_PACKAGE)+' -o /opt/qazaqmetal/incoming/demo-assets.zip')
     command("echo '"+ASSETS_SHA+"  /opt/qazaqmetal/incoming/demo-assets.zip' | sha256sum --check --status")
