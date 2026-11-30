@@ -33,7 +33,9 @@ def verify_password(hashed, raw):
 
 
 def new_password():
-    return secrets.token_urlsafe(15)
+    # Organisation policy: shared initial password; mandatory personal change
+    # is enforced by must_change_password before protected app endpoints.
+    return '123456'
 
 
 def user_json(user):

@@ -132,14 +132,15 @@ def test_expired_membership_no_history_created(world):
         assert db.scalars(select(Visit)).all() == []
 
 
-def test_import_atomic_and_passwords_individual(world):
+def test_import_atomic_and_standard_temporary_password(world):
     c, _, ids = world
     a = login(c, 'admin')
     r = c.post('/api/admin/accounts/import', headers=a, params={'organization_id': ids['org']},
                files={'file': ('employees.csv', 'employee_number,name\n2001,Человек А\n2002,Человек Б\n'.encode())})
     assert r.status_code == 200, r.text
     creds = r.json()['credentials']
-    assert len(creds) == 2 and creds[0]['temporary_password'] != creds[1]['temporary_password']
+    assert len(creds) == 2
+    assert all(row['temporary_password'] == '123456' for row in creds)
     r = c.post('/api/admin/accounts/import', headers=a, params={'organization_id': ids['org']},
                files={'file': ('bad.csv', b'employee_number,name\n3001,Name A\n3001,Name B\n')})
     assert r.status_code == 422
@@ -304,6 +305,7 @@ def test_administration_accounts_reset_sessions_options_and_audit(world):
     r=c.post('/api/admin/accounts',headers=a,json={'name':'Работник QA','organization_id':org['id'],'employee_number':'QA-999','phone':'+77000000000'})
     assert r.status_code==201
     data=r.json();uid=data['user']['id'];temporary=data['temporary_password']
+    assert temporary == '123456'
     r=c.post('/api/auth/login',json={'identifier':'QA-999','password':temporary})
     assert r.status_code==200
     h={'Authorization':'Bearer '+r.json()['token']};c.cookies.clear()
@@ -320,6 +322,7 @@ def test_administration_accounts_reset_sessions_options_and_audit(world):
     assert c.delete('/api/auth/sessions/'+sessions[-1]['id'],headers=h).status_code==200
     reset=c.post('/api/admin/accounts/'+uid+'/reset-password',headers=a)
     assert reset.status_code==200
+    assert reset.json()['temporary_password'] == '123456'
     assert c.get('/api/auth/me',headers=h).status_code==401
     assert c.post('/api/auth/login',json={'identifier':'QA-999','password':PERSONAL}).status_code==401
     c.cookies.clear()
