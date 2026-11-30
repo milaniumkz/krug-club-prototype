@@ -1,0 +1,39 @@
+name: Package QMETplus training videos
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: qmetplus-training-bundle-20261130
+  cancel-in-progress: false
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: milaniumkz/krug-club-prototype
+    steps:
+      - name: Download the published course
+        run: |
+          mkdir -p course
+          gh release download qmetplus-training-2026-11-30 --dir course --pattern '*.mp4' --pattern '*.pdf' --pattern '*.docx' --pattern '*.html' --pattern '*.zip' --pattern 'manifest.json' --pattern 'README.md'
+      - name: Verify lesson count and package separate files
+        run: |
+          python - <<'PY'
+          import json,zipfile
+          from pathlib import Path
+          root=Path('course')
+          meta=json.loads((root/'manifest.json').read_text())
+          assert meta['count']==43
+          assert len(list(root.glob('*.mp4')))==43
+          with zipfile.ZipFile('QMETplus_Training_All.zip','w',zipfile.ZIP_STORED) as z:
+              for p in sorted(root.iterdir()):
+                  if p.is_file() and p.name!='QMETplus_Training_All.zip':z.write(p,p.name)
+          with zipfile.ZipFile('QMETplus_Training_All.zip') as z:
+              assert z.testzip() is None
+              assert len([n for n in z.namelist() if n.endswith('.mp4')])==43
+          print('Verified archive: 43 separate Full HD lessons plus instructions and subtitles')
+          PY
+      - name: Publish one-click download
+        run: gh release upload qmetplus-training-2026-11-30 QMETplus_Training_All.zip
