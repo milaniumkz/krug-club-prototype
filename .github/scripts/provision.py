@@ -36,8 +36,13 @@ with config.open('a') as f:
     text=config.read_text()
     for key,value in {'PARTNER_HOST':'qazaqmetalpartners.109.235.119.144.sslip.io','ADMIN_HOST':'qazaqmetaladmin.109.235.119.144.sslip.io'}.items():
         if key+'=' not in text:f.write(key+'='+value+'\n')
+def write_if_missing(path, content):
+    # Keep operator-managed routing, including the independent training site.
+    if not path.exists():
+        path.write_text(content)
+
 # ACME contact email is optional; use normal public TLS validation.
-(shared/'Caddyfile').write_text('''{$DOMAIN}, {$PARTNER_HOST}, {$ADMIN_HOST} {
+write_if_missing(shared/'Caddyfile', '''{$DOMAIN}, {$PARTNER_HOST}, {$ADMIN_HOST} {
  encode zstd gzip
  request_body {
   max_size 9MB
@@ -50,7 +55,7 @@ with config.open('a') as f:
  }
 }
 ''')
-(shared/'compose.production.override.yaml').write_text('''services:
+write_if_missing(shared/'compose.production.override.yaml', '''services:
   edge:
     volumes:
       - /opt/qazaqmetal/shared/Caddyfile:/etc/caddy/Caddyfile:ro
