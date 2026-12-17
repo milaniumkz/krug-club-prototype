@@ -3,7 +3,7 @@ import hashlib,json,os,shutil,subprocess,time,urllib.request,zipfile
 from pathlib import Path
 ROOT=Path('/opt/qazaqmetal');SHARED=ROOT/'shared';CURRENT=ROOT/'current'
 ARCHIVE='https://github.com/milaniumkz/krug-club-prototype/releases/download/qmetplus-training-2026-11-30/QMETplus_Training_All.zip'
-EXPECTED='2f44ed2bb65fcd3f7059fda669567619451e7b5227c8c27f738080300ffa7fc2'
+EXPECTED='6116c0628a93f09ff3eb456b390eedf75a376220f13ef562c3a582aa5103d0c1'
 BASE='https://github.com/milaniumkz/krug-club-prototype/releases/download/qmetplus-training-2026-11-30/'
 NGINX='''server {
  listen 80;
@@ -15,7 +15,7 @@ NGINX='''server {
  add_header X-Content-Type-Options nosniff always;
  location / { try_files $uri $uri/ =404; }
  location = /index.html { add_header Cache-Control "no-cache"; }
- location ~ \\.(mp4|zip|pdf|docx)$ { add_header Cache-Control "public, max-age=86400"; }
+ location ~ \\.(mp4|zip|pdf|docx)$ { add_header Cache-Control "no-cache"; }
 }
 '''
 SERVICE='''  training:
@@ -40,18 +40,19 @@ if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest()!=EXP
  with urllib.request.urlopen(ARCHIVE,timeout=180) as response,temp.open('wb') as output:shutil.copyfileobj(response,output,1024*1024)
  assert hashlib.sha256(temp.read_bytes()).hexdigest()==EXPECTED,'Archive checksum mismatch'
  temp.replace(archive)
-release=releases/('20261130-'+EXPECTED[:12]);release.mkdir(exist_ok=True)
+release=releases/('20261217-'+EXPECTED[:12]);release.mkdir(exist_ok=True)
 with zipfile.ZipFile(archive) as z:
  for item in z.infolist():
   assert Path(item.filename).name==item.filename and not item.is_dir(),'Unexpected archive path'
   dest=release/item.filename
   with z.open(item) as src,dest.open('wb') as out:shutil.copyfileobj(src,out)
-manifest=json.loads((release/'manifest.json').read_text());assert manifest['count']==43
-assert len(list(release.glob('*.mp4')))==43
+manifest=json.loads((release/'manifest.json').read_text());assert manifest['count']==45
+assert len(list(release.glob('*.mp4')))==45
 for lesson in manifest['lessons']:
  file=release/(lesson['id']+'.mp4');assert hashlib.sha256(file.read_bytes()).hexdigest()==lesson['sha256'],file.name
 html=(release/'QMETplus_Video_Catalog.html').read_text().replace(BASE,'/training/').replace('if(v.src!==x.url)','if(v.src!==new URL(x.url,location.href).href)')
-assert BASE not in html and html.count('class="card"')==43
+html=html.replace('v.play()"','v.play().catch(()=>{})"')
+assert BASE not in html and html.count('class="card"')==45
 (release/'index.html').write_text(html)
 (release/'QMETplus_Video_Catalog.html').write_text(html)
 ziplink=release/'QMETplus_Training_All.zip'
@@ -90,4 +91,4 @@ url='https://qazaqmetal.109.235.119.144.sslip.io/training/'
 with urllib.request.urlopen(url,timeout=30) as response:assert 'QMET+' in response.read().decode()
 for host in ['qazaqmetal','qazaqmetalpartners','qazaqmetaladmin']:
  with urllib.request.urlopen('https://'+host+'.109.235.119.144.sslip.io/api/health',timeout=20) as response:assert json.load(response)=={'status':'ok'}
-print(json.dumps({'url':url,'lessons':43,'video_sha256':'all verified','app_portals':'healthy','app_rebuilt':False,'archive_sha256':EXPECTED}),flush=True)
+print(json.dumps({'url':url,'lessons':45,'video_sha256':'all verified','app_portals':'healthy','app_rebuilt':False,'archive_sha256':EXPECTED}),flush=True)

@@ -8,32 +8,41 @@ concurrency:
   cancel-in-progress: false
 jobs:
   bundle:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: milaniumkz/krug-club-prototype
+      TAG: qmetplus-training-2026-11-30
     steps:
-      - name: Download the published course
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 68f44128904fa19f3d03238dba1dbf630e39fe8d
+          path: media
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rebuild chapters and verify every lesson before publication
         run: |
-          mkdir -p course
-          gh release download qmetplus-training-2026-11-30 --dir course --pattern '*.mp4' --pattern '*.pdf' --pattern '*.docx' --pattern '*.html' --pattern '*.zip' --pattern 'manifest.json' --pattern 'README.md'
-      - name: Verify lesson count and package separate files
+          cd "$RUNNER_TEMP"
+          ln -s "$GITHUB_WORKSPACE/media" media
+          gh release download "$TAG" --dir originals --pattern 'QMETplus_Training_All.zip'
+          unzip -q originals/QMETplus_Training_All.zip '*.mp4' -d originals
+          python "$GITHUB_WORKSPACE/.github/scripts/package_training.py"
+          echo '6116c0628a93f09ff3eb456b390eedf75a376220f13ef562c3a582aa5103d0c1  QMETplus_Training_All.zip' | sha256sum -c -
+      - name: Publish lessons and guides at existing URLs
         run: |
-          python - <<'PY'
-          import json,zipfile
-          from pathlib import Path
-          root=Path('course')
-          meta=json.loads((root/'manifest.json').read_text())
-          assert meta['count']==43
-          assert len(list(root.glob('*.mp4')))==43
-          with zipfile.ZipFile('QMETplus_Training_All.zip','w',zipfile.ZIP_STORED) as z:
-              for p in sorted(root.iterdir()):
-                  if p.is_file() and p.name!='QMETplus_Training_All.zip':z.write(p,p.name)
-          with zipfile.ZipFile('QMETplus_Training_All.zip') as z:
-              assert z.testzip() is None
-              assert len([n for n in z.namelist() if n.endswith('.mp4')])==43
-          print('Verified archive: 43 separate Full HD lessons plus instructions and subtitles')
-          PY
-      - name: Publish one-click download
-        run: gh release upload qmetplus-training-2026-11-30 QMETplus_Training_All.zip
+          cd "$RUNNER_TEMP"
+          for file in course/* media/verification.json QMETplus_Training_All.zip; do
+            for attempt in 1 2 3; do
+              gh release upload "$TAG" "$file" --clobber && break
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              sleep 3
+            done
+          done
+          gh release edit "$TAG" --notes-file course/README.md
