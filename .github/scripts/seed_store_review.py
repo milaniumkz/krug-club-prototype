@@ -21,6 +21,13 @@ with SessionLocal() as db:
     if partner is None:
         partner = Partner(id=identifier('partner'), fixture_org_id=org.id, name='ДЕМО · Партнёр для проверки магазинами')
         db.add(partner)
+    if org.code != 'STORE_REVIEW' or partner.fixture_org_id != org.id:
+        raise SystemExit('Review fixture ownership differs; no accounts were changed')
+    # Archived demo fixtures must remain usable by store reviewers on later releases.
+    org.active = True
+    org.deleted_at = None
+    partner.active = True
+    partner.deleted_at = None
     db.flush()
     for role in ('member', 'partner'):
         user = db.get(User, identifier(role + '-user'))
@@ -36,6 +43,11 @@ with SessionLocal() as db:
             db.add(user)
         elif not verify_password(user.password_hash, password):
             raise SystemExit('Existing review credentials differ; no passwords were reset')
+        if user.role != role or (role == 'member' and user.organization_id != org.id) or (role == 'partner' and user.partner_id != partner.id):
+            raise SystemExit('Review account ownership differs; no accounts were changed')
+        user.status = 'active'
+        user.status_reason = ''
+        user.member_until = None
     db.flush()
     venue = db.get(Resource, identifier('venue'))
     if venue is None:
