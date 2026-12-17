@@ -155,7 +155,10 @@ class Api extends ChangeNotifier {
     }
   }
 
+  final filterNames = <String, Map<String, String>>{};
+
   Future<void> clear() async {
+    filterNames.clear();
     notificationsRequested = false;
     clearTabUnlock();
     final previousUserId = user?['id']?.toString();
@@ -343,10 +346,14 @@ class Api extends ChangeNotifier {
     }
   }
 
+  bool get isOrganization => user?['role'] == 'organization';
+  String get accountsPath =>
+      isOrganization ? '/organization/accounts' : '/admin/accounts';
+
   Future<Uint8List> memberTemplate() async {
     final response = await client
         .get(
-          Uri.parse('$base/api/admin/accounts/import-template'),
+          Uri.parse('$base/api$accountsPath/import-template'),
           headers: headers,
         )
         .timeout(const Duration(seconds: 60));
@@ -364,7 +371,7 @@ class Api extends ChangeNotifier {
     final req =
         http.MultipartRequest(
             'POST',
-            Uri.parse('$base/api/admin/accounts/import?organization_id=$org'),
+            Uri.parse('$base/api$accountsPath/import?organization_id=$org'),
           )
           ..headers.addAll(headers)
           ..files.add(
@@ -424,6 +431,8 @@ String human(dynamic value) =>
       'organization_created': 'Создана организация',
       'organization_updated': 'Изменена организация',
       'partner_created': 'Добавлен партнёр',
+      'partner_blocked_local': 'Партнёр заблокирован организацией',
+      'partner_unblocked_local': 'Партнёр разблокирован организацией',
       'partner_deleted': 'Партнёр удалён',
       'partner_updated': 'Изменён партнёр',
       'visibility_changed': 'Изменена видимость',

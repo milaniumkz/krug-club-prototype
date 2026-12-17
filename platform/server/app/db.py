@@ -214,3 +214,9 @@ class AppSetting(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_by: Mapped[str | None] = mapped_column(ForeignKey('users.id', ondelete='SET NULL'))
+
+
+class PartnerBlock(Base):
+    __tablename__ = 'organization_partner_blocks'
+    organization_id: Mapped[str] = mapped_column(ForeignKey('organizations.id'), primary_key=True)
+    partner_id: Mapped[str] = mapped_column(ForeignKey('partners.id'), primary_key=True)

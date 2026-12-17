@@ -1,3 +1,4 @@
+import 'admin_filters.dart';
 import 'i18n.dart';
 import 'app_settings.dart';
 import 'remote_settings_ui.dart';
@@ -1691,15 +1692,20 @@ class SessionsPage extends StatelessWidget {
     SettingsScope.watch(context);
     return Scaffold(
       appBar: AppBar(title: const AppText('Активные сессии')),
-      body: LoadView(
-        load: () => api.get('/auth/sessions'),
-        builder: (data, refresh) => ListView(
+      body: FilterView(
+        api: api,
+        path: '/auth/sessions',
+        choices: const {},
+        dates: true,
+        search: null,
+        builder: (data, refresh, bar, footer) => ListView(
           padding: const EdgeInsets.all(20),
           children: [
             const AppText(
               'Сессия сохраняется до 30 дней. Смена пароля или выход закрывают старые сессии.',
             ),
-            ...rows(data).map(
+            bar,
+            ...data.map(
               (session) => ListTile(
                 leading: const Icon(Icons.devices),
                 title: AppText(
@@ -1726,6 +1732,7 @@ class SessionsPage extends StatelessWidget {
                 ),
               ),
             ),
+            footer,
           ],
         ),
       ),
@@ -1745,99 +1752,106 @@ class NotificationsPage extends StatelessWidget {
         children: [
           PushSettings(api: api),
           Expanded(
-            child: LoadView(
-              load: () => api.get('/me/notifications'),
-              builder: (data, refresh) {
-                final notices = rows(data);
-                if (notices.isEmpty) {
-                  return const Empty(
-                    'Здесь появятся новые акции и увеличенные скидки заведений из избранного',
-                  );
-                }
+            child: FilterView(
+              api: api,
+              path: '/me/notifications',
+              dates: true,
+              paginated: true,
+              choices: const {
+                'read': {'true': 'Прочитанные', 'false': 'Непрочитанные'},
+                'kind': {
+                  'new_venue': 'Новое заведение',
+                  'new_banner': 'Баннер',
+                  'discount_increased': 'Скидка увеличена',
+                  'new_offer': 'Новая акция',
+                  'moderation_approved': 'Одобрено',
+                  'moderation_rejected': 'Отклонено',
+                },
+              },
+              builder: (notices, refresh, bar, footer) {
                 return ListView(
                   padding: const EdgeInsets.all(20),
-                  children: notices
-                      .map(
-                        (n) => Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Panel(
-                            child: ListTile(
-                              leading: Icon(
-                                n['read'] == true
-                                    ? Icons.notifications_none
-                                    : Icons.notifications_active_outlined,
-                                color: purple,
+                  children: [
+                    bar,
+                    ...notices.map(
+                      (n) => Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Panel(
+                          child: ListTile(
+                            leading: Icon(
+                              n['read'] == true
+                                  ? Icons.notifications_none
+                                  : Icons.notifications_active_outlined,
+                              color: purple,
+                            ),
+                            title: AppText(
+                              s(
+                                n[appLanguage.code == 'kk'
+                                    ? 'title_kk'
+                                    : 'title'],
                               ),
-                              title: AppText(
-                                s(
-                                  n[appLanguage.code == 'kk'
-                                      ? 'title_kk'
-                                      : 'title'],
-                                ),
+                            ),
+                            subtitle: AppText(
+                              s(
+                                n[appLanguage.code == 'kk'
+                                    ? 'body_kk'
+                                    : 'body'],
                               ),
-                              subtitle: AppText(
-                                s(
-                                  n[appLanguage.code == 'kk'
-                                      ? 'body_kk'
-                                      : 'body'],
-                                ),
-                              ),
-                              trailing: const Icon(Icons.chevron_right),
-                              onTap: () async {
-                                try {
-                                  await api.post(
-                                    '/me/notifications/${n['id']}/read',
-                                  );
-                                  if (context.mounted) {
-                                    if (api.user?['role'] == 'member') {
-                                      await route(
-                                        context,
-                                        VenuePage(
-                                          api: api,
-                                          id: s(n['venue_id']),
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () async {
+                              try {
+                                await api.post(
+                                  '/me/notifications/${n['id']}/read',
+                                );
+                                if (context.mounted) {
+                                  if (api.user?['role'] == 'member') {
+                                    await route(
+                                      context,
+                                      VenuePage(api: api, id: s(n['venue_id'])),
+                                    );
+                                  } else {
+                                    await showDialog<void>(
+                                      context: context,
+                                      builder: (context) => AlertDialog(
+                                        title: AppText(
+                                          s(
+                                            n[appLanguage.code == 'kk'
+                                                ? 'title_kk'
+                                                : 'title'],
+                                          ),
                                         ),
-                                      );
-                                    } else {
-                                      await showDialog<void>(
-                                        context: context,
-                                        builder: (context) => AlertDialog(
-                                          title: AppText(
+                                        content: SingleChildScrollView(
+                                          child: AppText(
                                             s(
                                               n[appLanguage.code == 'kk'
-                                                  ? 'title_kk'
-                                                  : 'title'],
+                                                  ? 'body_kk'
+                                                  : 'body'],
                                             ),
                                           ),
-                                          content: SingleChildScrollView(
-                                            child: AppText(
-                                              s(
-                                                n[appLanguage.code == 'kk'
-                                                    ? 'body_kk'
-                                                    : 'body'],
-                                              ),
-                                            ),
-                                          ),
-                                          actions: [
-                                            TextButton(
-                                              onPressed: () =>
-                                                  Navigator.pop(context),
-                                              child: const AppText('Понятно'),
-                                            ),
-                                          ],
                                         ),
-                                      );
-                                    }
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () =>
+                                                Navigator.pop(context),
+                                            child: const AppText('Понятно'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
                                   }
-                                  await refresh();
-                                } catch (e) {
-                                  if (context.mounted) toast(context, e);
                                 }
-                              },
-                            ),
+                                await refresh();
+                              } catch (e) {
+                                if (context.mounted) toast(context, e);
+                              }
+                            },
                           ),
                         ),
-                      )
-                      .toList(),
+                      ),
+                    ),
+                    footer,
+                  ],
                 );
               },
             ),

@@ -1,7 +1,7 @@
 """Moderated publication events, role-specific inbox and transactional push outbox."""
 from datetime import datetime, time, timedelta, timezone
 from sqlalchemy import select
-from .db import Favorite, Notification, Organization, Partner, PushDelivery, PushDevice, Resource, User, now
+from .db import Favorite, Notification, Organization, Partner, PartnerBlock, PushDelivery, PushDevice, Resource, User, now
 
 
 def _fanout(db, venue, resource, kind, title, title_kk, body, body_kk, favorites_only, scheduled=None):
@@ -9,7 +9,9 @@ def _fanout(db, venue, resource, kind, title, title_kk, body, body_kk, favorites
     if not venue.published or venue.deleted or not venue.enabled or not partner or not partner.active:
         return
     query = select(User).join(Organization, User.organization_id == Organization.id).where(
-        User.status == 'active', User.role == 'member', Organization.active.is_(True))
+        User.status == 'active', User.role == 'member', Organization.active.is_(True),
+        User.organization_id.not_in(select(PartnerBlock.organization_id).where(
+            PartnerBlock.partner_id == venue.partner_id)))
     if favorites_only:
         query = query.join(Favorite, Favorite.user_id == User.id).where(Favorite.venue_id == venue.id)
     restrictions = [p.get('organization_ids', []) for p in (venue.published, resource.published)]
@@ -108,7 +110,7 @@ def push_eligible(db, user, notice):
     if user.role != 'member' or user.status != 'active' or (user.member_until and user.member_until < now()) or venue.deleted or not venue.enabled or not venue.published or not partner or not partner.active:
         return False
     org = db.get(Organization, user.organization_id) if user.organization_id else None
-    if not org or not org.active:
+    if not org or not org.active or db.get(PartnerBlock, (org.id, venue.partner_id)):
         return False
     allowed = venue.published.get('organization_ids', [])
     if allowed and user.organization_id not in allowed:

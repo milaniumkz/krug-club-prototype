@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .notifications import offer_approved, moderation_reviewed
 from .db import PushDevice, Notification
 from starlette.concurrency import run_in_threadpool
-from .db import (Audit, Favorite, LoginAttempt, Organization, Partner, Resource,
+from .db import (Audit, Favorite, LoginAttempt, Organization, Partner, PartnerBlock, Resource,
                  Revision, Session, Ticket, User, Visit, get_db, now)
 from .security import (COOKIE, DUMMY_HASH, PRODUCTION, admin, current_user, digest,
                        hash_password, issue_session, manager, member, new_password,
@@ -140,17 +140,23 @@ def visit_json(v, private=False):
     return data
 
 
-def public_venues(db, user, venue_id=None, favorites_only=False):
+def blocked_partners(org_id):
+    return select(PartnerBlock.partner_id).where(PartnerBlock.organization_id == org_id)
+
+
+def public_venues(db, user, venue_id=None, favorites_only=False, *, organization_id=None, include_blocked=False):
+    org_id = organization_id if organization_id is not None else user.organization_id
     rows = db.scalars(select(Resource).join(Partner, Partner.id == Resource.partner_id)
                       .where(Resource.kind == 'venue', Resource.published.is_not(None),
                              Resource.enabled.is_(True), Resource.deleted.is_(False),
                              Partner.active.is_(True),
+                             *([] if include_blocked else [Resource.partner_id.not_in(blocked_partners(org_id))]),
                              *([Resource.id == venue_id] if venue_id else []),
                              *([Resource.id.in_(select(Favorite.venue_id).where(Favorite.user_id == user.id))]
                                if favorites_only else []))).all()
     return [r for r in rows if active_data(
         {k:v for k,v in r.published.items() if k not in ('starts_on','ends_on')}
-        if r.published.get('percent') is not None else r.published, user.organization_id)]
+        if r.published.get('percent') is not None else r.published, org_id)]
 
 
 def offers_for(db, user, venue_id):
@@ -327,10 +333,12 @@ def logout(response: Response, user=Depends(current_user), db=Depends(get_db)):
 
 
 @app.get('/api/auth/sessions')
-def sessions(user=Depends(ready_user), db=Depends(get_db)):
+def sessions(start: date | None = None, end: date | None = None,
+             user=Depends(ready_user), db=Depends(get_db)):
+    query = period(select(Session).where(Session.user_id == user.id, Session.expires_at > now()),
+                   Session.created_at, start, end)
     return [dict(id=s.id, created_at=s.created_at.isoformat()+'Z', expires_at=s.expires_at.isoformat()+'Z')
-            for s in db.scalars(select(Session).where(Session.user_id == user.id,
-                                                      Session.expires_at > now())).all()]
+            for s in db.scalars(query.order_by(Session.created_at.desc()))]
 
 
 @app.delete('/api/auth/sessions/{session_id}')
@@ -456,7 +464,8 @@ def banners(user=Depends(member), db=Depends(get_db)):
 
 @app.get('/api/me/favorites')
 def favorites(user=Depends(member), db=Depends(get_db)):
-    return list(db.scalars(select(Favorite.venue_id).where(Favorite.user_id == user.id)).all())
+    return list(db.scalars(select(Favorite.venue_id).join(Resource).where(
+        Favorite.user_id == user.id, Resource.partner_id.not_in(blocked_partners(user.organization_id)))).all())
 
 
 @app.put('/api/me/favorites/{venue_id}')
@@ -608,10 +617,12 @@ def revise_resource(resource_id: str, body: S.RevisionIn, user=Depends(manager),
 
 
 @app.get('/api/admin/moderation')
-def moderation(status: str = 'pending', user=Depends(admin), db=Depends(get_db)):
-    entries = db.execute(select(Revision, Resource).join(Resource, Resource.id == Revision.resource_id)
+def moderation(status: str = 'pending', start: date | None = None, end: date | None = None,
+               user=Depends(admin), db=Depends(get_db)):
+    entries = db.execute(period(select(Revision, Resource).join(Resource, Resource.id == Revision.resource_id)
                          .join(Partner, Partner.id == Resource.partner_id)
-                         .where(Revision.status == status, Partner.deleted_at.is_(None)).order_by(Revision.created_at)).all()
+                         .where(Revision.status == status, Partner.deleted_at.is_(None)),
+                         Revision.created_at, start, end).order_by(Revision.created_at)).all()
     return [dict(**revision_json(revision), resource=resource_json(resource))
             for revision, resource in entries]
 
@@ -734,12 +745,14 @@ def media(name: str, user=Depends(ready_user)):
 
 @app.get('/api/workspace/stats')
 def stats(start: date | None = None, end: date | None = None, venue_id: str = '',
-          organization_id: str = '', user=Depends(manager), db=Depends(get_db)):
+          organization_id: str = '', partner_id: str = '', user=Depends(manager), db=Depends(get_db)):
     if start and end and end < start:
         raise HTTPException(422, 'Дата окончания раньше начала')
     query = select(Visit)
     if user.role == 'partner':
         query = query.where(Visit.partner_id == user.partner_id)
+    if partner_id and user.role == 'admin':
+        query = query.where(Visit.partner_id == partner_id)
     if venue_id:
         query = query.where(Visit.venue_id == venue_id)
     if organization_id and user.role == 'admin':
@@ -790,22 +803,52 @@ def provision_org(db, org, actor):
 
 
 @app.get('/api/organization/directory')
-def directory(user=Depends(ready_user), db=Depends(get_db)):
+def directory(partners_only: bool = False, user=Depends(ready_user), db=Depends(get_db)):
     if user.role != 'organization' or not user.organization_id:
         raise HTTPException(403, 'Нужен доступ организации')
-    employees = db.scalars(select(User).where(User.role == 'member',
+    employees = [] if partners_only else db.scalars(select(User).where(User.role == 'member',
                            User.organization_id == user.organization_id).order_by(User.name))
-    partner_ids = {v.partner_id for v in public_venues(db, user)}
+    partner_ids = {v.partner_id for v in public_venues(db, user, include_blocked=True)}
+    if partners_only:
+        blocked = set(db.scalars(blocked_partners(user.organization_id)))
+        partners = db.scalars(select(Partner).where(
+            Partner.id.in_(partner_ids | blocked), Partner.deleted_at.is_(None)).order_by(Partner.name))
+        return dict(partners=[dict(id=p.id, name=p.name, blocked=p.id in blocked,
+                                   available=p.id in partner_ids) for p in partners])
     partners = db.scalars(select(Partner).where(Partner.id.in_(partner_ids)).order_by(Partner.name))
     return dict(employees=[dict(name=u.name, number=u.employee_number, status=u.status) for u in employees],
                 partners=[dict(name=p.name) for p in partners])
+
+
+@app.put('/api/organization/partners/{partner_id}/block')
+def set_partner_block(partner_id: str, body: S.PartnerBlockIn, user=Depends(ready_user), db=Depends(get_db)):
+    organization_manager(user)
+    org_id = user.organization_id
+    live_org(db, org_id)
+    current = db.get(PartnerBlock, (org_id, partner_id))
+    if body.blocked and not current:
+        if not any(v.partner_id == partner_id for v in public_venues(db, user)):
+            raise HTTPException(404, 'Партнёр недоступен этой организации')
+        db.add(PartnerBlock(organization_id=org_id, partner_id=partner_id))
+    elif not body.blocked and current:
+        db.delete(current)
+    else:
+        return {'blocked': body.blocked}
+    audit(db, user, 'partner_blocked_local' if body.blocked else 'partner_unblocked_local',
+          partner_id, organization_id=org_id)
+    session_events.publish(db, 'catalog')
+    db.commit()
+    return {'blocked': body.blocked}
 
 
 @app.get('/api/admin/organizations')
 def organizations(user=Depends(admin), db=Depends(get_db)):
     logins = dict(db.execute(select(User.organization_id, User.username).where(
         User.role == 'organization')).all())
-    return [dict(id=r.id, code=r.code, name=r.name, active=r.active, login=logins.get(r.id))
+    counts = dict(db.execute(select(User.organization_id, func.count()).where(
+        User.role == 'member', User.status != 'dismissed').group_by(User.organization_id)).all())
+    return [dict(id=r.id, code=r.code, name=r.name, active=r.active, login=logins.get(r.id),
+                 employee_count=counts.get(r.id, 0))
             for r in db.scalars(select(Organization).where(
                 Organization.deleted_at.is_(None)).order_by(Organization.name))]
 
@@ -894,8 +937,20 @@ def remove_partner(partner_id: str, user=Depends(admin), db=Depends(get_db)):
 
 
 @app.get('/api/admin/partners')
-def partners(user=Depends(admin), db=Depends(get_db)):
-    return [dict(id=r.id, name=r.name, active=r.active) for r in db.scalars(select(Partner).where(Partner.deleted_at.is_(None)).order_by(Partner.name))]
+def partners(organization_id: str = '', user=Depends(admin), db=Depends(get_db)):
+    query = select(Partner).where(Partner.deleted_at.is_(None))
+    blocked = set()
+    if organization_id:
+        org = require(db.get(Organization, organization_id))
+        blocked = set(db.scalars(blocked_partners(organization_id)))
+        offered = {v.partner_id for v in public_venues(db, None, organization_id=org.id, include_blocked=True)}
+        query = query.where(Partner.id.in_(offered | blocked))
+    venues = dict(db.execute(select(Resource.partner_id, func.count()).where(
+        Resource.kind == 'venue', Resource.deleted.is_(False)).group_by(Resource.partner_id)).all())
+    accounts = set(db.scalars(select(User.partner_id).where(User.role == 'partner', User.status == 'active')))
+    return [dict(id=r.id, name=r.name, active=r.active, blocked=r.id in blocked,
+                 venue_count=venues.get(r.id, 0), has_access=r.id in accounts)
+            for r in db.scalars(query.order_by(Partner.name))]
 
 
 @app.post('/api/admin/partners', status_code=201)
@@ -937,40 +992,104 @@ def create_account(db, body, actor):
     return account, password
 
 
-@app.get('/api/admin/accounts')
-def accounts(q: str = '', organization_id: str = '', status: str = '',
-             limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
-             user=Depends(admin), db=Depends(get_db)):
+def matches(q, *columns):
+    return or_(*(col.icontains(q.strip(), autoescape=True) for col in columns))
+
+
+def period(query, column, start, end):
+    if start and end and start > end:
+        raise HTTPException(422, 'Дата окончания раньше начала')
+    if start:
+        query = query.where(column >= datetime.combine(start, time.min) - timedelta(hours=5))
+    if end:
+        query = query.where(column <= datetime.combine(end, time.max) - timedelta(hours=5))
+    return query
+
+
+@app.get('/api/admin/filter-options')
+def filter_options(user=Depends(admin), db=Depends(get_db)):
+    orgs = db.execute(select(Organization.id, Organization.name, Organization.code).where(
+        Organization.deleted_at.is_(None)).order_by(Organization.name))
+    partners = db.execute(select(Partner.id, Partner.name).where(
+        Partner.deleted_at.is_(None)).order_by(Partner.name))
+    return dict(organization_id={i: f'{name} · {code}' for i, name, code in orgs},
+                partner_id=dict(partners.all()),
+                action=list(db.scalars(select(Audit.action).distinct().order_by(Audit.action))))
+
+
+def organization_manager(user=Depends(ready_user)):
+    if user.role != 'organization' or not user.organization_id:
+        raise HTTPException(403, 'Нужен доступ организации')
+
+
+def managed_accounts(user):
     query = select(User).where(visible_accounts())
+    if user.role == 'organization':
+        query = query.where(User.organization_id == user.organization_id, User.role == 'member')
+    return query
+
+
+account_routes = APIRouter()
+
+
+@account_routes.get('')
+def accounts(q: str = '', organization_id: str = '', status: str = '',
+             role: str = '', partner_id: str = '', password: str = '', membership: str = '',
+             start: date | None = None, end: date | None = None, sort: str = '',
+             limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+             user=Depends(ready_user), db=Depends(get_db)):
+    query = period(managed_accounts(user), User.created_at, start, end)
     if q:
-        # Literal substring: do not interpret SQL LIKE wildcard characters from input.
-        safe = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-        query = query.where(or_(User.name.ilike('%'+safe+'%', escape='\\'),
-                               User.employee_number.ilike('%'+safe+'%', escape='\\')))
+        query = query.where(matches(q, User.name, User.employee_number, User.phone, User.username))
+    if role:
+        query = query.where(User.role == role)
+    if partner_id:
+        query = query.where(User.partner_id == partner_id)
+    if password:
+        query = query.where(User.must_change_password.is_(password == 'temporary'))
+    if membership:
+        query = query.where(User.role == 'member')
+        if membership == 'expired':
+            query = query.where(User.member_until < now())
+        elif membership == 'unlimited':
+            query = query.where(User.member_until.is_(None))
+        else:
+            query = query.where(User.member_until >= now())
     if organization_id:
         query = query.where(User.organization_id == organization_id)
     if status:
         query = query.where(User.status == status)
     total = db.scalar(select(func.count()).select_from(query.subquery()))
-    return {'items': [user_json(u) for u in db.scalars(query.order_by(User.created_at.desc()).offset(offset).limit(limit)).all()], 'total': total}
+    order = {'name': User.name, 'number': User.employee_number, 'oldest': User.created_at}
+    page = query.order_by(order.get(sort, User.created_at.desc()), User.id).offset(offset).limit(limit)
+    records = db.execute(page.add_columns(Organization.name, Partner.name)
+                         .outerjoin(Organization, Organization.id == User.organization_id)
+                         .outerjoin(Partner, Partner.id == User.partner_id))
+    return {'items': [dict(user_json(u), username=u.username, organization_name=org, partner_name=partner)
+                      for u, org, partner in records], 'total': total}
 
 
-@app.post('/api/admin/accounts', status_code=201)
-def add_account(body: S.AccountIn, user=Depends(admin), db=Depends(get_db)):
+@account_routes.post('', status_code=201)
+def add_account(body: S.AccountIn, user=Depends(ready_user), db=Depends(get_db)):
+    if user.role == 'organization' and (body.organization_id != user.organization_id or
+            body.role != 'member' or body.partner_id or body.username):
+        raise HTTPException(403, 'Можно добавлять только сотрудников своей организации')
     account, password = create_account(db, body, user)
     db.commit()
     return {'user': user_json(account), 'temporary_password': password}
 
 
-@app.get('/api/admin/accounts/import-template')
-def import_template(user=Depends(admin)):
+@account_routes.get('/import-template')
+def import_template(user=Depends(ready_user)):
     return Response(template_bytes(), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition': 'attachment; filename="QMETplus_employees.xlsx"'})
 
 
-@app.post('/api/admin/accounts/import')
+@account_routes.post('/import')
 def import_accounts(organization_id: str, file: UploadFile = File(...),
-                    user=Depends(admin), db=Depends(get_db)):
+                    user=Depends(ready_user), db=Depends(get_db)):
+    if user.role == 'organization' and organization_id != user.organization_id:
+        raise HTTPException(403, 'Импорт доступен только для своей организации')
     raw = file.file.read(8 * 1024 * 1024 + 1)
     if len(raw) > 8 * 1024 * 1024:
         raise HTTPException(413, 'Файл не больше 8 МБ')
@@ -1010,9 +1129,9 @@ def import_accounts(organization_id: str, file: UploadFile = File(...),
     return {'count': len(credentials), 'skipped': len(rows) - len(credentials), 'credentials': credentials}
 
 
-@app.post('/api/admin/accounts/{account_id}/status')
-def account_status(account_id: str, body: S.StatusIn, user=Depends(admin), db=Depends(get_db)):
-    person = require(db.scalar(select(User).where(User.id == account_id, visible_accounts()).with_for_update()))
+@account_routes.post('/{account_id}/status')
+def account_status(account_id: str, body: S.StatusIn, user=Depends(ready_user), db=Depends(get_db)):
+    person = require(db.scalar(managed_accounts(user).where(User.id == account_id).with_for_update()))
     if person.id == user.id:
         raise HTTPException(409, 'Нельзя закрыть собственный доступ')
     if body.status == 'dismissed' and person.role != 'member':
@@ -1028,9 +1147,9 @@ def account_status(account_id: str, body: S.StatusIn, user=Depends(admin), db=De
     return user_json(person)
 
 
-@app.post('/api/admin/accounts/{account_id}/reset-password')
-def reset_password(account_id: str, user=Depends(admin), db=Depends(get_db)):
-    person = require(db.scalar(select(User).where(User.id == account_id, visible_accounts())))
+@account_routes.post('/{account_id}/reset-password')
+def reset_password(account_id: str, user=Depends(ready_user), db=Depends(get_db)):
+    person = require(db.scalar(managed_accounts(user).where(User.id == account_id).with_for_update()))
     if person.id == user.id:
         raise HTTPException(409, 'Свой пароль меняйте в профиле')
     session_events.publish(db, person.id)
@@ -1042,13 +1161,29 @@ def reset_password(account_id: str, user=Depends(admin), db=Depends(get_db)):
     return {'temporary_password': password}
 
 
+app.include_router(account_routes, prefix='/api/admin/accounts', dependencies=[Depends(admin)])
+app.include_router(account_routes, prefix='/api/organization/accounts', dependencies=[Depends(organization_manager)])
+
+
 @app.get('/api/tickets')
-def tickets(user=Depends(ready_user), db=Depends(get_db)):
-    query = select(Ticket).order_by(Ticket.created_at.desc())
+def tickets(q: str = '', status: str = '', organization_id: str = '', role: str = '',
+            start: date | None = None, end: date | None = None,
+            offset: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=500),
+            user=Depends(ready_user), db=Depends(get_db)):
+    query = period(select(Ticket, User).join(User), Ticket.created_at, start, end)
+    if status:
+        query = query.where(Ticket.status == status)
+    if q:
+        query = query.where(matches(q, Ticket.subject, Ticket.message, Ticket.reply, User.name))
+    if organization_id:
+        query = query.where(User.organization_id == organization_id)
+    if role:
+        query = query.where(User.role == role)
+    query = query.order_by(Ticket.created_at.desc(), Ticket.id).offset(offset).limit(limit)
     if user.role != 'admin':
         query = query.where(Ticket.user_id == user.id)
-    return [dict(id=t.id, subject=t.subject, message=t.message, reply=t.reply,
-                 status=t.status, created_at=t.created_at.isoformat()+'Z') for t in db.scalars(query.limit(500)).all()]
+    return [dict(id=t.id, author=u.name, role=u.role, subject=t.subject, message=t.message, reply=t.reply,
+                 status=t.status, created_at=t.created_at.isoformat()+'Z') for t, u in db.execute(query)]
 
 
 @app.post('/api/tickets', status_code=201)
@@ -1071,10 +1206,22 @@ def reply(ticket_id: str, body: S.ReplyIn, user=Depends(admin), db=Depends(get_d
 
 
 @app.get('/api/admin/audit')
-def audit_log(limit: int = Query(100, ge=1, le=500), user=Depends(admin), db=Depends(get_db)):
-    return [dict(id=a.id, actor_id=a.actor_id, action=a.action, target=a.target,
+def audit_log(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+              q: str = '', action: str = '', role: str = '', organization_id: str = '',
+              start: date | None = None, end: date | None = None, user=Depends(admin), db=Depends(get_db)):
+    query = period(select(Audit, User.name).outerjoin(User), Audit.created_at, start, end)
+    if q:
+        query = query.where(matches(q, Audit.target, Audit.action, User.name, User.username, Audit.actor_id))
+    if role:
+        query = query.where(User.role == role)
+    if action:
+        query = query.where(Audit.action == action)
+    if organization_id:
+        query = query.where(User.organization_id == organization_id)
+    query = query.order_by(Audit.created_at.desc(), Audit.id).offset(offset).limit(limit)
+    return [dict(id=a.id, actor_id=a.actor_id, actor=name, action=a.action, target=a.target,
                  detail=a.detail, created_at=a.created_at.isoformat()+'Z')
-            for a in db.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(limit)).all()]
+            for a, name in db.execute(query)]
 
 
 @app.get('/api/workspace/options')
@@ -1111,8 +1258,21 @@ def unregister_push_device(device_id: str, user=Depends(ready_user), db=Depends(
 
 
 @app.get('/api/me/notifications')
-def notifications(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(ready_user), db=Depends(get_db)):
-    query = select(Notification).where(Notification.user_id == user.id, Notification.created_at <= now()).order_by(Notification.created_at.desc()).offset(offset).limit(limit)
+def notifications(q: str = '', kind: str = '', read: bool | None = None,
+                  start: date | None = None, end: date | None = None,
+                  offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(ready_user), db=Depends(get_db)):
+    query = select(Notification).where(Notification.user_id == user.id, Notification.created_at <= now())
+    if user.role == 'member':
+        query = query.where(Notification.venue_id.not_in(select(Resource.id).where(
+            Resource.partner_id.in_(blocked_partners(user.organization_id)))))
+    query = period(query, Notification.created_at, start, end)
+    if q:
+        query = query.where(matches(q, Notification.title, Notification.body, Notification.title_kk, Notification.body_kk))
+    if kind:
+        query = query.where(Notification.kind == kind)
+    if read is not None:
+        query = query.where(Notification.read_at.is_not(None) if read else Notification.read_at.is_(None))
+    query = query.order_by(Notification.created_at.desc(), Notification.id).offset(offset).limit(limit)
     return [dict(id=n.id, venue_id=n.venue_id, kind=n.kind, title=n.title, title_kk=n.title_kk,
         body=n.body, body_kk=n.body_kk, read=n.read_at is not None, created_at=n.created_at.isoformat()+'Z') for n in db.scalars(query)]
 

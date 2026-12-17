@@ -119,6 +119,10 @@ class ReplyIn(Strict):
     reply: str = Field(min_length=1, max_length=4000)
 
 
+class PartnerBlockIn(Strict):
+    blocked: bool
+
+
 class PartnerIn(Strict):
     name: str = Field(min_length=2, max_length=240)
     active: bool = True

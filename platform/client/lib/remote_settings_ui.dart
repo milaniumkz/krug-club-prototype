@@ -259,6 +259,7 @@ class AdminAppSettingsPage extends StatefulWidget {
 
 class _AdminAppSettingsPageState extends State<AdminAppSettingsPage> {
   final form = GlobalKey<FormState>();
+  String groupFilter = '';
   Json? data;
   int revision = 0, generation = 0;
   bool loading = true, busy = false;
@@ -363,21 +364,24 @@ class _AdminAppSettingsPageState extends State<AdminAppSettingsPage> {
         ],
       );
   Widget group(String title, List<Widget> children, {bool open = false}) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: Panel(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: ExpansionTile(
-            initiallyExpanded: open,
-            title: AppText(
-              title,
-              style: const TextStyle(fontWeight: FontWeight.w700),
+      groupFilter.isNotEmpty && !tx(title).toLowerCase().contains(groupFilter)
+      ? const SizedBox.shrink()
+      : Padding(
+          key: ValueKey(title),
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Panel(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: ExpansionTile(
+              initiallyExpanded: open || groupFilter.isNotEmpty,
+              title: AppText(
+                title,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+              children: children,
             ),
-            childrenPadding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
-            children: children,
           ),
-        ),
-      );
+        );
   Future<void> save() async {
     if (busy || !form.currentState!.validate()) return;
     setState(() => busy = true);
@@ -440,10 +444,16 @@ class _AdminAppSettingsPageState extends State<AdminAppSettingsPage> {
         padding: const EdgeInsets.all(20),
         children: [
           SectionHeading('Настройки приложения'),
-          const AppText(
-            'Содержимое, оформление и готовые разделы обновляются с сервера. Новые функции устройства требуют новой версии приложения.',
+          const SizedBox(height: 12),
+          TextField(
+            decoration: InputDecoration(
+              labelText: tx('Поиск раздела настроек'),
+              prefixIcon: const Icon(Icons.search),
+            ),
+            onChanged: (v) =>
+                setState(() => groupFilter = v.trim().toLowerCase()),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Wrap(
             spacing: 10,
             runSpacing: 8,

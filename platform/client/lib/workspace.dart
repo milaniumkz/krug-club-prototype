@@ -1,3 +1,4 @@
+import 'admin_filters.dart';
 import 'i18n.dart';
 import 'app_settings.dart';
 import 'remote_settings_ui.dart';
@@ -262,14 +263,83 @@ Json editData(Json row) {
   return data;
 }
 
+Choices contentChoices(Api api) => {
+  if (api.user?['role'] == 'admin') 'partner_id': {},
+  if (api.user?['role'] == 'admin') 'organization_id': {},
+  'audience': {'all': 'Все организации', 'limited': 'Выбранные организации'},
+  'image': {'yes': 'С фото', 'no': 'Без фото'},
+};
+
+bool contentMatches(Json data, Json resource, Filters f) {
+  final orgs = data['organization_ids'] as List? ?? [];
+  return containsQuery(f, [
+        data['name'],
+        data['name_kk'],
+        data['address'],
+        data['category'],
+        data['phone'],
+        data['terms'],
+        data['description'],
+      ]) &&
+      fits(f, 'partner_id', s(resource['partner_id'])) &&
+      fits(f, 'category', s(data['category'])) &&
+      fits(f, 'image', s(data['image']).isEmpty ? 'no' : 'yes') &&
+      fits(f, 'audience', orgs.isEmpty ? 'all' : 'limited') &&
+      (!f.containsKey('organization_id') ||
+          orgs.isEmpty ||
+          orgs.contains(f['organization_id']));
+}
+
 class ResourceList extends StatelessWidget {
   final Api api;
   final String kind;
   const ResourceList({super.key, required this.api, required this.kind});
   @override
-  Widget build(BuildContext context) => LoadView(
+  Widget build(BuildContext context) => FilterView(
     key: ValueKey(kind),
-    load: () async {
+    api: api,
+    choices: {
+      ...contentChoices(api),
+      'enabled': {'yes': 'Показаны', 'no': 'Скрыты', 'deleted': 'Удалены'},
+      'status': {
+        'pending': 'На модерации',
+        'rejected': 'Отклонено',
+        'approved': 'Опубликовано',
+        'draft': 'Черновик',
+      },
+      if (kind == 'venue')
+        'discount': {'yes': 'Со скидкой', 'no': 'Без скидки'},
+    },
+    extraChoices: (items) {
+      final categories = {for (final r in items) s(editData(r)['category'])}
+        ..remove('');
+      return categories.isEmpty
+          ? {}
+          : {
+              'category': {for (final c in categories) c: c},
+            };
+    },
+    matches: (row, f) {
+      final data = editData(row);
+      return contentMatches(data, row, f) &&
+          fits(
+            f,
+            'enabled',
+            row['deleted'] == true
+                ? 'deleted'
+                : row['enabled'] == false
+                ? 'no'
+                : 'yes',
+          ) &&
+          fits(
+            f,
+            'status',
+            row['revision']?['status'] ??
+                (row['data'] == null ? 'draft' : 'approved'),
+          ) &&
+          fits(f, 'discount', data['percent'] == null ? 'no' : 'yes');
+    },
+    load: (_) async {
       if (kind != 'venue') return api.get('/workspace/resources?kind=$kind');
       final all = rows(await api.get('/workspace/resources'));
       final discounts = <String, Json>{};
@@ -290,7 +360,8 @@ class ResourceList extends StatelessWidget {
           .map((r) => {...r, 'legacy_discount': discounts[s(r['id'])]})
           .toList();
     },
-    builder: (data, refresh) => ListView(
+
+    builder: (data, refresh, bar, footer) => ListView(
       padding: const EdgeInsets.all(20),
       children: [
         Row(
@@ -312,9 +383,9 @@ class ResourceList extends StatelessWidget {
           style: TextStyle(color: muted, fontSize: 12),
         ),
         const SizedBox(height: 20),
-        if ((data as List).isEmpty)
-          const Empty('Пока ничего нет. Добавьте первый объект.'),
-        ...rows(data).map((row) {
+        bar,
+
+        ...data.map((row) {
           final d = editData(row),
               pending = row['revision']?['status'] == 'pending';
           return Padding(
@@ -470,6 +541,7 @@ class ResourceList extends StatelessWidget {
             ),
           );
         }),
+        footer,
       ],
     ),
   );
@@ -1084,15 +1156,32 @@ class ModerationPage extends StatelessWidget {
   final Api api;
   const ModerationPage({super.key, required this.api});
   @override
-  Widget build(BuildContext context) => LoadView(
-    load: () => api.get('/admin/moderation'),
-    builder: (data, refresh) => ListView(
+  Widget build(BuildContext context) => FilterView(
+    api: api,
+    path: '/admin/moderation',
+    dates: true,
+    choices: {
+      ...contentChoices(api),
+      'kind': {'venue': 'Заведение', 'offer': 'Скидка', 'banner': 'Баннер'},
+      'action': {'delete': 'Удаление', 'publish': 'Публикация'},
+      'status': {
+        'pending': 'На модерации',
+        'approved': 'Одобрено',
+        'rejected': 'Отклонено',
+      },
+    },
+    matches: (r, f) =>
+        contentMatches(Json.from(r['data']), Json.from(r['resource']), f) &&
+        fits(f, 'kind', s(r['resource']['kind'])) &&
+        fits(f, 'action', s(r['action'])),
+    builder: (data, refresh, bar, footer) => ListView(
       padding: const EdgeInsets.all(20),
       children: [
         AppText('Очередь модерации', style: titleStyle(30)),
         const SizedBox(height: 18),
-        if ((data as List).isEmpty) const Empty('Все изменения рассмотрены'),
-        ...rows(data).map(
+        bar,
+
+        ...data.map(
           (r) => Padding(
             padding: const EdgeInsets.only(bottom: 16),
             child: Panel(
@@ -1163,57 +1252,59 @@ class ModerationPage extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  Wrap(
-                    spacing: 12,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: () async {
-                          if (!await confirm(
-                            context,
-                            'Одобрить публикацию?',
-                            'Изменения станут видны участникам',
-                          )) {
-                            return;
-                          }
-                          try {
-                            await api.post('/admin/moderation/${r["id"]}', {
-                              'decision': 'approve',
-                            });
-                            refresh();
-                          } catch (e) {
-                            if (context.mounted) toast(context, e);
-                          }
-                        },
-                        icon: const Icon(Icons.check),
-                        label: const AppText('Одобрить'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final reason = await askText(
-                            context,
-                            'Причина отклонения',
-                          );
-                          if (reason == null) return;
-                          try {
-                            await api.post('/admin/moderation/${r["id"]}', {
-                              'decision': 'reject',
-                              'reason': reason,
-                            });
-                            refresh();
-                          } catch (e) {
-                            if (context.mounted) toast(context, e);
-                          }
-                        },
-                        icon: const Icon(Icons.close),
-                        label: const AppText('Отклонить'),
-                      ),
-                    ],
-                  ),
+                  if (r['status'] == 'pending')
+                    Wrap(
+                      spacing: 12,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () async {
+                            if (!await confirm(
+                              context,
+                              'Одобрить публикацию?',
+                              'Изменения станут видны участникам',
+                            )) {
+                              return;
+                            }
+                            try {
+                              await api.post('/admin/moderation/${r["id"]}', {
+                                'decision': 'approve',
+                              });
+                              refresh();
+                            } catch (e) {
+                              if (context.mounted) toast(context, e);
+                            }
+                          },
+                          icon: const Icon(Icons.check),
+                          label: const AppText('Одобрить'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            final reason = await askText(
+                              context,
+                              'Причина отклонения',
+                            );
+                            if (reason == null) return;
+                            try {
+                              await api.post('/admin/moderation/${r["id"]}', {
+                                'decision': 'reject',
+                                'reason': reason,
+                              });
+                              refresh();
+                            } catch (e) {
+                              if (context.mounted) toast(context, e);
+                            }
+                          },
+                          icon: const Icon(Icons.close),
+                          label: const AppText('Отклонить'),
+                        ),
+                      ],
+                    ),
                 ],
               ),
             ),
           ),
         ),
+        footer,
       ],
     ),
   );
@@ -1229,6 +1320,7 @@ class StatsPage extends StatefulWidget {
 class _StatsPageState extends State<StatsPage> {
   DateTime? start, end;
   String venue = '';
+  Filters scope = {};
   Future<void> choose(bool first) async {
     final d = await showDatePicker(
       context: context,
@@ -1257,16 +1349,22 @@ class _StatsPageState extends State<StatsPage> {
 
   @override
   Widget build(BuildContext context) => LoadView(
-    key: ValueKey('$start|$end|$venue'),
+    key: ValueKey('$start|$end|$venue|$scope'),
     load: () async => [
       await widget.api.get(
-        '/workspace/stats?venue_id=$venue${start == null ? '' : '&start=${start!.toIso8601String().split('T').first}'}${end == null ? '' : '&end=${end!.toIso8601String().split('T').first}'}',
+        '/workspace/stats?${Uri(queryParameters: scope).query}&venue_id=$venue${start == null ? '' : '&start=${start!.toIso8601String().split('T').first}'}${end == null ? '' : '&end=${end!.toIso8601String().split('T').first}'}',
       ),
       await widget.api.get('/workspace/resources'),
     ],
     builder: (data, refresh) {
       final stats = Json.from(data[0] as Map);
-      final venues = rows(data[1]);
+      final venues = rows(data[1])
+          .where(
+            (v) =>
+                v['kind'] == 'venue' &&
+                fits(scope, 'partner_id', s(v['partner_id'])),
+          )
+          .toList();
       return ListView(
         padding: const EdgeInsets.all(20),
         children: [
@@ -1332,12 +1430,24 @@ class _StatsPageState extends State<StatsPage> {
                   start = null;
                   end = null;
                   venue = '';
+                  scope = {};
                 }),
                 child: const AppText('Сбросить'),
               ),
             ],
           ),
           const SizedBox(height: 12),
+          if (widget.api.user!['role'] == 'admin')
+            FilterBar(
+              api: widget.api,
+              values: scope,
+              search: null,
+              choices: const {'organization_id': {}, 'partner_id': {}},
+              apply: (v) => setState(() {
+                scope = v;
+                venue = '';
+              }),
+            ),
           DropdownButtonFormField<String>(
             initialValue: venue,
             isExpanded: true,
@@ -1449,43 +1559,82 @@ class OrganizationCabinet extends StatelessWidget {
           ],
         ),
       ),
-      body: LoadView(
-        load: () => api.get('/organization/directory'),
-        builder: (data, refresh) => TabBarView(
-          children: [
-            for (final key in ['employees', 'partners'])
-              _directory(rows(data[key]), refresh),
-            ProfilePage(api: api),
-          ],
-        ),
+      body: TabBarView(
+        children: [
+          AccountsPage(api: api),
+          FilterView(
+            api: api,
+            choices: const {
+              'status': {'yes': 'Заблокированы', 'no': 'Доступны'},
+            },
+            load: (_) async => (await api.get(
+              '/organization/directory?partners_only=true',
+            ))['partners'],
+            matches: (item, f) =>
+                containsQuery(f, [item['name']]) &&
+                fits(f, 'status', item['blocked'] == true ? 'yes' : 'no'),
+            builder: (items, refresh, bar, footer) => RefreshIndicator(
+              onRefresh: refresh,
+              child: ListView.builder(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                itemCount: items.length + 2,
+                itemBuilder: (context, index) {
+                  if (index == 0) return bar;
+                  if (index > items.length) return footer;
+                  final item = items[index - 1];
+                  final blocked = item['blocked'] == true;
+                  final action = blocked ? 'Разблокировать' : 'Блокировать';
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Panel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          AppText(s(item['name']), style: titleStyle(20)),
+                          AppText(
+                            blocked
+                                ? 'Заблокирован для нашей организации'
+                                : 'Доступен сотрудникам',
+                          ),
+                          TextButton.icon(
+                            icon: Icon(blocked ? Icons.lock_open : Icons.block),
+                            label: AppText(action),
+                            onPressed: () async {
+                              if (!await confirm(
+                                context,
+                                '${tx(action)} «${item["name"]}»?',
+                                blocked
+                                    ? 'Сотрудники снова увидят предложения, если партнёр предоставляет их организации.'
+                                    : 'Все заведения партнёра и QR-коды станут недоступны только сотрудникам вашей организации.',
+                              )) {
+                                return;
+                              }
+                              try {
+                                await api.request(
+                                  'PUT',
+                                  '/organization/partners/${item["id"]}/block',
+                                  {'blocked': !blocked},
+                                );
+                                await refresh();
+                              } catch (e) {
+                                if (context.mounted) toast(context, e);
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          ProfilePage(api: api),
+        ],
       ),
     ),
   );
-
-  Widget _directory(List<Json> entries, Future<void> Function() refresh) =>
-      RefreshIndicator(
-        onRefresh: refresh,
-        child: ListView.builder(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(16),
-          itemCount: entries.isEmpty ? 1 : entries.length,
-          itemBuilder: (context, index) {
-            if (entries.isEmpty) return const AppText('Нет данных');
-            final item = entries[index];
-            return ListTile(
-              leading: Icon(
-                item['number'] == null
-                    ? Icons.handshake_outlined
-                    : Icons.person_outline,
-              ),
-              title: Text(s(item['name'])),
-              subtitle: item['number'] == null
-                  ? null
-                  : Text('№ ${item["number"]} · ${human(item["status"])}'),
-            );
-          },
-        ),
-      );
 }
 
 Future<void> showOrgLogin(
@@ -1525,10 +1674,37 @@ class EntitiesPage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => LoadView(
+  Widget build(BuildContext context) => FilterView(
     key: ValueKey(kind),
-    load: () => api.get('/admin/$kind'),
-    builder: (data, refresh) => ListView(
+    api: api,
+    path: '/admin/$kind',
+    choices: {
+      'active': enabledStates,
+      if (kind == 'organizations')
+        'login': {'yes': 'Логин создан', 'no': 'Без логина'},
+      if (kind == 'organizations')
+        'employees': {'yes': 'С сотрудниками', 'no': 'Без сотрудников'},
+      if (kind == 'partners') ...{
+        'organization_id': {},
+        'access': {
+          'yes': 'Есть активный аккаунт',
+          'no': 'Нет активного аккаунта',
+        },
+        'venues': {'yes': 'С заведениями', 'no': 'Без заведений'},
+      },
+    },
+    matches: (r, f) =>
+        containsQuery(f, [r['name'], r['code'], r['login']]) &&
+        fits(
+          f,
+          'active',
+          r['active'] == true && r['blocked'] != true ? 'yes' : 'no',
+        ) &&
+        fits(f, 'employees', (r['employee_count'] ?? 0) > 0 ? 'yes' : 'no') &&
+        fits(f, 'venues', (r['venue_count'] ?? 0) > 0 ? 'yes' : 'no') &&
+        fits(f, 'access', r['has_access'] == true ? 'yes' : 'no') &&
+        fits(f, 'login', r['login'] == null ? 'no' : 'yes'),
+    builder: (data, refresh, bar, footer) => ListView(
       padding: const EdgeInsets.all(20),
       children: [
         Row(
@@ -1545,7 +1721,8 @@ class EntitiesPage extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 20),
-        ...rows(data).map(
+        bar,
+        ...data.map(
           (e) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: Panel(
@@ -1581,7 +1758,17 @@ class EntitiesPage extends StatelessWidget {
                     if (e['login'] != null)
                       SelectableText('Логин: ${e["login"]}'),
                   ] else
-                    AppText(e['active'] == true ? 'Активен' : 'Отключён'),
+                    AppText(
+                      e['blocked'] == true
+                          ? 'Заблокирован организацией'
+                          : e['active'] == true
+                          ? 'Активен'
+                          : 'Отключён',
+                    ),
+                  if (e['employee_count'] != null)
+                    Text('${tx("Сотрудники")} · ${e["employee_count"]}'),
+                  if (e['venue_count'] != null)
+                    Text('${tx("Заведения")} · ${e["venue_count"]}'),
                   Wrap(
                     spacing: 8,
                     children: [
@@ -1664,6 +1851,7 @@ class EntitiesPage extends StatelessWidget {
             ),
           ),
         ),
+        footer,
       ],
     ),
   );
@@ -1772,10 +1960,15 @@ class AccountsPage extends StatefulWidget {
 }
 
 class _AccountsPageState extends State<AccountsPage> {
-  String q = '', status = '';
+  Filters filters = {};
   int offset = 0;
   final search = TextEditingController();
   bool importing = false;
+  void apply(Filters next) => setState(() {
+    filters = next..removeWhere((_, value) => value.isEmpty);
+    search.text = filters['q'] ?? '';
+    offset = 0;
+  });
   @override
   void dispose() {
     search.dispose();
@@ -1823,22 +2016,26 @@ class _AccountsPageState extends State<AccountsPage> {
 
   Future<void> importCsv(VoidCallback refresh) async {
     try {
-      final orgs = rows(await widget.api.get('/admin/organizations'));
+      final orgs = widget.api.isOrganization
+          ? <Json>[]
+          : rows(await widget.api.get('/admin/organizations'));
       if (!mounted) return;
-      final org = await showDialog<String>(
-        context: context,
-        builder: (ctx) => SimpleDialog(
-          title: const AppText('Организация для импорта'),
-          children: orgs
-              .map(
-                (o) => SimpleDialogOption(
-                  onPressed: () => Navigator.pop(ctx, s(o['id'])),
-                  child: AppText(s(o['name'])),
-                ),
-              )
-              .toList(),
-        ),
-      );
+      final org = widget.api.isOrganization
+          ? s(widget.api.user!['organization_id'])
+          : await showDialog<String>(
+              context: context,
+              builder: (ctx) => SimpleDialog(
+                title: const AppText('Организация для импорта'),
+                children: orgs
+                    .map(
+                      (o) => SimpleDialogOption(
+                        onPressed: () => Navigator.pop(ctx, s(o['id'])),
+                        child: AppText(s(o['name'])),
+                      ),
+                    )
+                    .toList(),
+              ),
+            );
       if (org == null) return;
       final file = await openFile(
         acceptedTypeGroups: [
@@ -1868,14 +2065,20 @@ class _AccountsPageState extends State<AccountsPage> {
 
   @override
   Widget build(BuildContext context) => LoadView(
-    key: ValueKey('$q|$status|$offset'),
+    key: ValueKey('${jsonEncode(filters)}|$offset'),
     load: () => widget.api.get(
-      '/admin/accounts?q=${Uri.encodeQueryComponent(q)}&status=$status&offset=$offset&limit=50',
+      Uri(
+        path: widget.api.accountsPath,
+        queryParameters: {...filters, 'offset': '$offset', 'limit': '50'},
+      ).toString(),
     ),
     builder: (data, refresh) => ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        AppText('Участники и доступ', style: titleStyle(30)),
+        AppText(
+          widget.api.isOrganization ? 'Сотрудники' : 'Участники и доступ',
+          style: titleStyle(30),
+        ),
         const SizedBox(height: 16),
         Wrap(
           spacing: 12,
@@ -1928,48 +2131,53 @@ class _AccountsPageState extends State<AccountsPage> {
             ),
           ],
         ),
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 14),
-          child: AppText(
-            'Excel или CSV: №, Фамилия, Имя, Отчество, Табельный номер. Отчество можно не заполнять. Повторные табельные номера в одной организации пропускаются. Организацию выберите перед загрузкой. Удаление из клуба — только при увольнении; за нарушение правил — блокировка.',
-            style: TextStyle(color: muted, fontSize: 12),
-          ),
+        const SizedBox(height: 12),
+        const AppText(
+          'Excel или CSV до 8 МБ. Повторные табельные номера в одной организации пропускаются.',
+          style: TextStyle(color: muted, fontSize: 12),
         ),
+        const SizedBox(height: 16),
         TextField(
           controller: search,
           decoration: InputDecoration(
-            labelText: tx('Имя или табельный номер'),
-            prefixIcon: Icon(Icons.search),
+            labelText: tx('Имя, номер, телефон или логин'),
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.search),
+              onPressed: () => apply({...filters, 'q': search.text.trim()}),
+            ),
           ),
-          onSubmitted: (v) => setState(() {
-            q = v;
-            offset = 0;
-          }),
+          onSubmitted: (v) => apply({...filters, 'q': v.trim()}),
         ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          children: ['', 'active', 'blocked', 'dismissed']
-              .map(
-                (v) => ChoiceChip(
-                  label: AppText(
-                    {
-                      '': 'Все',
-                      'active': 'Активные',
-                      'blocked': 'Заблокированы',
-                      'dismissed': 'Уволены',
-                    }[v]!,
-                  ),
-                  selected: status == v,
-                  onSelected: (_) => setState(() {
-                    status = v;
-                    offset = 0;
-                  }),
-                ),
-              )
-              .toList(),
+        FilterBar(
+          api: widget.api,
+          values: filters,
+          search: null,
+          dates: true,
+          choices: {
+            if (!widget.api.isOrganization) ...{
+              'organization_id': {},
+              'partner_id': {},
+              'role': roles,
+            },
+            'status': accountStatuses,
+            'password': {
+              'temporary': 'Временный пароль',
+              'personal': 'Личный пароль',
+            },
+            'membership': {
+              'expired': 'Срок истёк',
+              'valid': 'Срок не истёк',
+              'unlimited': 'Без срока',
+            },
+            'sort': {
+              'name': 'По имени',
+              'number': 'По табельному номеру',
+              'oldest': 'Сначала старые',
+            },
+          },
+          apply: apply,
         ),
-        const SizedBox(height: 18),
+        if (data['total'] == 0) const AppText('Ничего не найдено'),
         ...rows(data['items']).map(
           (person) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -1979,7 +2187,17 @@ class _AccountsPageState extends State<AccountsPage> {
                 children: [
                   AppText(s(person['name']), style: titleStyle(22)),
                   AppText(
-                    '${human(person["role"])} · ${human(person["status"])} · № ${s(person["employee_number"])}',
+                    [
+                      human(person["role"]),
+                      human(person["status"]),
+                      if (person['employee_number'] != null)
+                        '№ ${person["employee_number"]}',
+                      if (person['username'] != null) s(person['username']),
+                      if (person['organization_name'] != null)
+                        s(person['organization_name']),
+                      if (person['partner_name'] != null)
+                        s(person['partner_name']),
+                    ].join(' · '),
                   ),
                   const SizedBox(height: 12),
                   Wrap(
@@ -1996,7 +2214,7 @@ class _AccountsPageState extends State<AccountsPage> {
                           }
                           try {
                             final r = await widget.api.post(
-                              '/admin/accounts/${person["id"]}/reset-password',
+                              '${widget.api.accountsPath}/${person["id"]}/reset-password',
                             );
                             if (context.mounted) {
                               await showCredentials(
@@ -2030,7 +2248,7 @@ class _AccountsPageState extends State<AccountsPage> {
                               if (reason == null) return;
                               try {
                                 await widget.api.post(
-                                  '/admin/accounts/${person["id"]}/status',
+                                  '${widget.api.accountsPath}/${person["id"]}/status',
                                   {'status': target, 'reason': reason},
                                 );
                                 refresh();
@@ -2053,8 +2271,9 @@ class _AccountsPageState extends State<AccountsPage> {
             ),
           ),
         ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (offset > 0)
               TextButton(
@@ -2103,6 +2322,11 @@ class _AccountFormState extends State<AccountForm> {
 
   Future<void> init() async {
     try {
+      if (widget.api.isOrganization) {
+        org = s(widget.api.user!['organization_id']);
+        setState(() => loaded = true);
+        return;
+      }
       final o = rows(await widget.api.get('/admin/organizations')),
           p = rows(await widget.api.get('/admin/partners'));
       if (mounted) {
@@ -2129,7 +2353,7 @@ class _AccountFormState extends State<AccountForm> {
   Future<void> save() async {
     setState(() => busy = true);
     try {
-      final r = await widget.api.post('/admin/accounts', {
+      final r = await widget.api.post(widget.api.accountsPath, {
         'name': name.text,
         'role': role,
         'organization_id': role == 'member' ? org : null,
@@ -2181,20 +2405,21 @@ class _AccountFormState extends State<AccountForm> {
     body: ListView(
       padding: const EdgeInsets.all(22),
       children: [
-        DropdownButtonFormField<String>(
-          initialValue: role,
-          isExpanded: true,
-          decoration: InputDecoration(labelText: tx('Роль')),
-          items: const [
-            DropdownMenuItem(
-              value: 'member',
-              child: AppText('Участник профсоюза'),
-            ),
-            DropdownMenuItem(value: 'partner', child: AppText('Партнёр')),
-            DropdownMenuItem(value: 'admin', child: AppText('Администратор')),
-          ],
-          onChanged: (v) => setState(() => role = v!),
-        ),
+        if (!widget.api.isOrganization)
+          DropdownButtonFormField<String>(
+            initialValue: role,
+            isExpanded: true,
+            decoration: InputDecoration(labelText: tx('Роль')),
+            items: const [
+              DropdownMenuItem(
+                value: 'member',
+                child: AppText('Участник профсоюза'),
+              ),
+              DropdownMenuItem(value: 'partner', child: AppText('Партнёр')),
+              DropdownMenuItem(value: 'admin', child: AppText('Администратор')),
+            ],
+            onChanged: (v) => setState(() => role = v!),
+          ),
         const SizedBox(height: 14),
         TextField(
           controller: name,
@@ -2202,19 +2427,20 @@ class _AccountFormState extends State<AccountForm> {
         ),
         const SizedBox(height: 14),
         if (role == 'member') ...[
-          DropdownButtonFormField<String>(
-            decoration: InputDecoration(labelText: tx('Организация')),
-            isExpanded: true,
-            items: orgs
-                .map(
-                  (o) => DropdownMenuItem(
-                    value: s(o['id']),
-                    child: AppText(s(o['name'])),
-                  ),
-                )
-                .toList(),
-            onChanged: (v) => org = v ?? '',
-          ),
+          if (!widget.api.isOrganization)
+            DropdownButtonFormField<String>(
+              decoration: InputDecoration(labelText: tx('Организация')),
+              isExpanded: true,
+              items: orgs
+                  .map(
+                    (o) => DropdownMenuItem(
+                      value: s(o['id']),
+                      child: AppText(s(o['name'])),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) => org = v ?? '',
+            ),
           const SizedBox(height: 14),
           TextField(
             controller: number,
@@ -2269,15 +2495,29 @@ class AdminTickets extends StatelessWidget {
   final Api api;
   const AdminTickets({super.key, required this.api});
   @override
-  Widget build(BuildContext context) => LoadView(
-    load: () => api.get('/tickets'),
-    builder: (data, refresh) => ListView(
+  Widget build(BuildContext context) => FilterView(
+    api: api,
+    path: '/tickets',
+    paginated: true,
+    dates: true,
+    choices: const {
+      'status': {
+        'open': 'Новые',
+        'in_progress': 'В работе',
+        'closed': 'Закрытые',
+      },
+      'role': roles,
+      'organization_id': {},
+    },
+
+    builder: (data, refresh, bar, footer) => ListView(
       padding: const EdgeInsets.all(20),
       children: [
         AppText('Обращения', style: titleStyle(30)),
         const SizedBox(height: 16),
-        if ((data as List).isEmpty) const Empty('Новых обращений нет'),
-        ...rows(data).map(
+        bar,
+
+        ...data.map(
           (t) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: Panel(
@@ -2285,6 +2525,7 @@ class AdminTickets extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   AppText(s(t['subject']), style: titleStyle(23)),
+                  Text('${s(t["author"])} · ${displayMoment(t["created_at"])}'),
                   AppText(s(t['message'])),
                   AppText(
                     'Статус: ${human(t["status"])}',
@@ -2312,6 +2553,7 @@ class AdminTickets extends StatelessWidget {
             ),
           ),
         ),
+        footer,
       ],
     ),
   );
@@ -2321,25 +2563,33 @@ class AuditPage extends StatelessWidget {
   final Api api;
   const AuditPage({super.key, required this.api});
   @override
-  Widget build(BuildContext context) => LoadView(
-    load: () => api.get('/admin/audit?limit=200'),
-    builder: (data, refresh) => ListView(
+  Widget build(BuildContext context) => FilterView(
+    api: api,
+    path: '/admin/audit',
+    paginated: true,
+    dates: true,
+    search: 'Автор или ID объекта',
+    choices: const {'action': {}, 'role': roles, 'organization_id': {}},
+
+    builder: (data, refresh, bar, footer) => ListView(
       padding: const EdgeInsets.all(20),
       children: [
         AppText('Журнал действий', style: titleStyle(30)),
         const SizedBox(height: 18),
-        ...rows(data).map(
+        bar,
+        ...data.map(
           (a) => ListTile(
             leading: Icon(Icons.history, color: purple),
             title: AppText(human(a['action'])),
             subtitle: SelectableText(
               tx(
-                '${displayMoment(a["created_at"])}\nОбъект: ${a["target"]}\n${jsonEncode(a["detail"])}',
+                '${s(a["actor"])} · ${displayMoment(a["created_at"])}\nОбъект: ${a["target"]}\n${jsonEncode(a["detail"])}',
               ),
               style: const TextStyle(fontSize: 11),
             ),
           ),
         ),
+        footer,
       ],
     ),
   );
