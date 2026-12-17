@@ -47,6 +47,8 @@ with SessionLocal() as db:
             raise SystemExit('Existing review credentials differ; no passwords were reset')
         if user.role != role or (role == 'member' and user.organization_id != org.id) or (role == 'partner' and user.partner_id != partner.id):
             raise SystemExit('Review account ownership differs; no accounts were changed')
+        if role == 'partner':
+            user.username = credentials[role]['identifier'].casefold()
         user.status = 'active'
         user.status_reason = ''
         user.member_until = None
