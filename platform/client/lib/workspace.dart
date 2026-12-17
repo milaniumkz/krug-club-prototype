@@ -479,7 +479,9 @@ class ResourceEditor extends StatefulWidget {
   final Api api;
   final String kind;
   final Json? row;
+  final String? initialPartner;
   const ResourceEditor({
+    this.initialPartner,
     super.key,
     required this.api,
     required this.kind,
@@ -524,7 +526,7 @@ class _ResourceEditorState extends State<ResourceEditor> {
       controllers[key] = TextEditingController(text: s(d[key]));
     }
     image = s(d['image']);
-    partner = s(widget.row?['partner_id']);
+    partner = widget.initialPartner ?? s(widget.row?['partner_id']);
     venue = s(widget.row?['venue_id']);
     organizations = (d['organization_ids'] as List? ?? []).map(s).toList();
     init();
@@ -1513,6 +1515,15 @@ class EntitiesPage extends StatelessWidget {
   final Api api;
   final String kind;
   const EntitiesPage({super.key, required this.api, required this.kind});
+  Future<void> edit(
+    BuildContext context,
+    Json row,
+    Future<void> Function() refresh,
+  ) async {
+    await route(context, EntityForm(api: api, kind: kind, row: row));
+    await refresh();
+  }
+
   @override
   Widget build(BuildContext context) => LoadView(
     key: ValueKey(kind),
@@ -1538,78 +1549,117 @@ class EntitiesPage extends StatelessWidget {
           (e) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: Panel(
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  kind == 'organizations'
-                      ? Icons.apartment
-                      : Icons.handshake_outlined,
-                  color: purple,
-                ),
-                title: AppText(s(e['name']), style: titleStyle(22)),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AppText(
-                      '${s(e["code"])} · ${e["active"] == true ? "Активна" : "Отключена"}',
-                    ),
-                    if (kind == 'organizations') ...[
-                      if (e['login'] != null)
-                        SelectableText('Логин: ${e["login"]}'),
-                      Wrap(
-                        children: [
-                          if (e['login'] == null)
-                            TextButton(
-                              onPressed: () async {
-                                try {
-                                  final data = await api.post(
-                                    '/admin/organizations/${e["id"]}/access',
-                                  );
-                                  if (context.mounted) {
-                                    await showOrgLogin(context, data);
-                                  }
-                                  await refresh();
-                                } catch (error) {
-                                  if (context.mounted) toast(context, error);
-                                }
-                              },
-                              child: const AppText('Создать логин'),
-                            ),
-                          TextButton.icon(
-                            icon: const Icon(Icons.delete_outline),
-                            label: const AppText('Удалить'),
-                            onPressed: () async {
-                              if (!await confirm(
-                                context,
-                                'Удалить ${e["name"]}?',
-                                'Организация и её сотрудники исчезнут из списков и потеряют доступ. История сохранится.',
-                              )) {
-                                return;
-                              }
-                              try {
-                                await api.request(
-                                  'DELETE',
-                                  '/admin/organizations/${e["id"]}',
-                                );
-                                await refresh();
-                              } catch (error) {
-                                if (context.mounted) toast(context, error);
-                              }
-                            },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        kind == 'organizations'
+                            ? Icons.apartment
+                            : Icons.handshake_outlined,
+                        color: purple,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            alignment: Alignment.centerLeft,
+                            padding: EdgeInsets.zero,
                           ),
-                        ],
+                          onPressed: () => edit(context, e, refresh),
+                          child: AppText(s(e['name']), style: titleStyle(22)),
+                        ),
                       ),
                     ],
-                  ],
-                ),
-                trailing: const Icon(Icons.edit_outlined),
-                onTap: () async {
-                  await route(
-                    context,
-                    EntityForm(api: api, kind: kind, row: e),
-                  );
-                  refresh();
-                },
+                  ),
+                  const SizedBox(height: 8),
+                  if (kind == 'organizations') ...[
+                    Text(
+                      '${s(e["code"])} · ${tx(e["active"] == true ? "Активна" : "Отключена")}',
+                    ),
+                    if (e['login'] != null)
+                      SelectableText('Логин: ${e["login"]}'),
+                  ] else
+                    AppText(e['active'] == true ? 'Активен' : 'Отключён'),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton.icon(
+                        icon: const Icon(Icons.edit_outlined),
+                        label: const AppText('Редактировать'),
+                        onPressed: () => edit(context, e, refresh),
+                      ),
+                      if (kind == 'organizations' && e['login'] == null)
+                        TextButton(
+                          onPressed: () async {
+                            try {
+                              final data = await api.post(
+                                '/admin/organizations/${e["id"]}/access',
+                              );
+                              if (context.mounted) {
+                                await showOrgLogin(context, data);
+                              }
+                              await refresh();
+                            } catch (error) {
+                              if (context.mounted) toast(context, error);
+                            }
+                          },
+                          child: const AppText('Создать логин'),
+                        ),
+                      if (kind == 'partners' && e['active'] == true) ...[
+                        TextButton.icon(
+                          icon: const Icon(Icons.storefront_outlined),
+                          label: const AppText('Добавить заведение'),
+                          onPressed: () => route(
+                            context,
+                            ResourceEditor(
+                              api: api,
+                              kind: 'venue',
+                              initialPartner: s(e['id']),
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          icon: const Icon(Icons.person_add_outlined),
+                          label: const AppText('Новый доступ'),
+                          onPressed: () => route(
+                            context,
+                            AccountForm(api: api, initialPartner: s(e['id'])),
+                          ),
+                        ),
+                      ],
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Theme.of(context).colorScheme.error,
+                        ),
+                        icon: const Icon(Icons.delete_outline),
+                        label: const AppText('Удалить'),
+                        onPressed: () async {
+                          if (!await confirm(
+                            context,
+                            '${tx("Удалить")} «${e["name"]}»?',
+                            kind == 'partners'
+                                ? 'Заведения, скидки и баннеры исчезнут из каталога и админки. QR-коды и доступ партнёра перестанут работать. История посещений сохранится.'
+                                : 'Организация и её сотрудники исчезнут из списков и потеряют доступ. История сохранится.',
+                          )) {
+                            return;
+                          }
+                          try {
+                            await api.request(
+                              'DELETE',
+                              '/admin/$kind/${e["id"]}',
+                            );
+                            await refresh();
+                            if (context.mounted) toast(context, 'Удалено');
+                          } catch (error) {
+                            if (context.mounted) toast(context, error);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
@@ -2026,7 +2076,8 @@ class _AccountsPageState extends State<AccountsPage> {
 
 class AccountForm extends StatefulWidget {
   final Api api;
-  const AccountForm({super.key, required this.api});
+  final String? initialPartner;
+  const AccountForm({super.key, required this.api, this.initialPartner});
   @override
   State<AccountForm> createState() => _AccountFormState();
 }
@@ -2043,6 +2094,10 @@ class _AccountFormState extends State<AccountForm> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialPartner != null) {
+      role = 'partner';
+      partner = widget.initialPartner!;
+    }
     init();
   }
 
@@ -2128,6 +2183,7 @@ class _AccountFormState extends State<AccountForm> {
       children: [
         DropdownButtonFormField<String>(
           initialValue: role,
+          isExpanded: true,
           decoration: InputDecoration(labelText: tx('Роль')),
           items: const [
             DropdownMenuItem(
@@ -2180,6 +2236,9 @@ class _AccountFormState extends State<AccountForm> {
             Padding(
               padding: const EdgeInsets.only(top: 14),
               child: DropdownButtonFormField<String>(
+                initialValue: partners.any((p) => p['id'] == partner)
+                    ? partner
+                    : null,
                 decoration: InputDecoration(labelText: tx('Партнёр')),
                 isExpanded: true,
                 items: partners

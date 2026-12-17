@@ -424,6 +424,7 @@ String human(dynamic value) =>
       'organization_created': 'Создана организация',
       'organization_updated': 'Изменена организация',
       'partner_created': 'Добавлен партнёр',
+      'partner_deleted': 'Партнёр удалён',
       'partner_updated': 'Изменён партнёр',
       'visibility_changed': 'Изменена видимость',
       'ticket_created': 'Новое обращение',

@@ -213,7 +213,9 @@ class _LoadViewState extends State<LoadView> {
   Future<void> refresh() async {
     if (!mounted) return;
     final next = widget.load();
-    setState(() => future = next);
+    setState(() {
+      future = next;
+    });
     try {
       await next;
     } catch (_) {

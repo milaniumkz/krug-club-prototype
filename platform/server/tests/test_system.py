@@ -442,3 +442,40 @@ def test_optional_membership_expiry_is_end_of_day_in_kazakhstan(world):
     until=datetime.fromisoformat(result.json()['user']['member_until'].replace('Z','+00:00'))
     local=until.astimezone(timezone(timedelta(hours=5)))
     assert local.date().isoformat()=='2027-01-31' and local.hour==23 and local.minute==59
+
+
+def test_partner_removal_cascades_only_to_owned_content(world):
+    c, admin, owner, member, venue, _, qr = setup_catalog(world)
+    _, factory, ids = world
+    other = login(c, 'other')
+    pending = submit(c, owner)
+    kept = submit(c, other, name='Другой партнёр')
+    path = '/api/admin/partners/' + ids['partner']
+    for headers in [owner, other, member]:
+        assert c.delete(path, headers=headers).status_code == 403
+    assert c.put('/api/me/favorites/'+venue['id'], headers=member).status_code == 200
+    assert c.get('/api/catalog', headers=member).json()['total'] == 1
+    assert c.post('/api/scan', headers=member, json=dict(code=qr, request_id=str(uuid.uuid4()))).is_success
+    assert c.delete(path, headers=admin).status_code == 200
+    assert c.delete(path, headers=admin).status_code == 404
+    assert c.put(path, headers=admin, json={'name': 'Restore'}).status_code == 404
+    assert c.get('/api/auth/me', headers=owner).status_code == 401
+    assert c.get('/api/auth/me', headers=other).status_code == 200
+    assert c.get('/api/me/favorites', headers=member).json() == []
+    assert c.get('/api/catalog', headers=member).json()['total'] == 0
+    assert len(c.get('/api/me/history', headers=member).json()) == 1
+    assert c.get('/api/workspace/stats', headers=admin).json()['total_uses'] == 1
+    assert [p['id'] for p in c.get('/api/admin/partners', headers=admin).json()] == [ids['other_partner']]
+    assert [p['id'] for p in c.get('/api/workspace/options', headers=admin).json()['partners']] == [ids['other_partner']]
+    assert [r['id'] for r in c.get('/api/workspace/resources', headers=admin).json()] == [kept['id']]
+    assert [r['id'] for r in c.get('/api/admin/moderation', headers=admin).json()] == [kept['revision']['id']]
+    assert c.post('/api/admin/moderation/'+pending['revision']['id'], headers=admin,
+                  json={'decision': 'approve'}).status_code == 409
+    assert c.get('/api/admin/accounts?q=owner', headers=admin).json()['total'] == 0
+    assert c.post('/api/admin/accounts', headers=admin, json=dict(
+        name='Новый', username='owner', role='partner', partner_id=ids['partner'])).status_code == 404
+    assert c.post('/api/admin/accounts', headers=admin, json=dict(
+        name='Новый', username='owner', role='partner', partner_id=ids['other_partner'])).status_code == 201
+    with factory() as db:
+        rows = db.scalars(select(Resource).where(Resource.partner_id == ids['partner'])).all()
+        assert len(rows) == 3 and all(r.deleted and not r.enabled and not r.qr_hash for r in rows)

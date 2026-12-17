@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, TimeoutError as PoolTimeout
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -524,7 +524,8 @@ def scan(body: S.ScanIn, request: Request, user=Depends(member), db=Depends(get_
 
 @app.get('/api/workspace/resources')
 def workspace_resources(kind: str = '', user=Depends(manager), db=Depends(get_db)):
-    query = select(Resource).order_by(Resource.created_at.desc())
+    query = (select(Resource).join(Partner).where(Partner.deleted_at.is_(None))
+             .order_by(Resource.created_at.desc()))
     if user.role == 'partner':
         query = query.where(Resource.partner_id == user.partner_id)
     if kind:
@@ -568,7 +569,7 @@ def validate_payload(db, resource, payload):
 @app.post('/api/workspace/resources', status_code=201)
 def create_resource(body: S.ResourceIn, user=Depends(manager), db=Depends(get_db)):
     partner_id = user.partner_id if user.role == 'partner' else body.partner_id
-    partner = require(db.get(Partner, partner_id), 'Выберите партнёра')
+    partner = live_partner(db, partner_id)
     if not partner.active:
         raise HTTPException(409, 'Партнёр отключён')
     if body.kind == 'venue' and body.venue_id:
@@ -609,7 +610,8 @@ def revise_resource(resource_id: str, body: S.RevisionIn, user=Depends(manager),
 @app.get('/api/admin/moderation')
 def moderation(status: str = 'pending', user=Depends(admin), db=Depends(get_db)):
     entries = db.execute(select(Revision, Resource).join(Resource, Resource.id == Revision.resource_id)
-                         .where(Revision.status == status).order_by(Revision.created_at)).all()
+                         .join(Partner, Partner.id == Resource.partner_id)
+                         .where(Revision.status == status, Partner.deleted_at.is_(None)).order_by(Revision.created_at)).all()
     return [dict(**revision_json(revision), resource=resource_json(resource))
             for revision, resource in entries]
 
@@ -617,8 +619,10 @@ def moderation(status: str = 'pending', user=Depends(admin), db=Depends(get_db))
 
 @app.post('/api/admin/moderation/{revision_id}')
 def review(revision_id: str, body: S.ReviewIn, user=Depends(admin), db=Depends(get_db)):
+    # Take locks in the same order as partner deletion.
+    resource_id = require(db.scalar(select(Revision.resource_id).where(Revision.id == revision_id)))
+    resource = require(db.scalar(select(Resource).where(Resource.id == resource_id).with_for_update()))
     rev = require(db.scalar(select(Revision).where(Revision.id == revision_id).with_for_update()))
-    resource = require(db.scalar(select(Resource).where(Resource.id == rev.resource_id).with_for_update()))
     if rev.status != 'pending' or resource.version != rev.base_version:
         raise HTTPException(409, 'Изменения уже рассмотрены или версия устарела')
     if body.decision == 'reject' and not body.reason:
@@ -655,7 +659,8 @@ def review(revision_id: str, body: S.ReviewIn, user=Depends(admin), db=Depends(g
 
 @app.post('/api/admin/resources/{resource_id}/visibility')
 def visibility(resource_id: str, body: S.ToggleIn, user=Depends(admin), db=Depends(get_db)):
-    resource = require(db.get(Resource, resource_id))
+    resource = require(db.scalar(select(Resource).where(
+        Resource.id == resource_id, Resource.deleted.is_(False)).with_for_update()))
     resource.enabled = body.enabled
     session_events.publish(db, 'catalog')
     audit(db, user, 'visibility_changed', resource_id, enabled=body.enabled, reason=body.reason)
@@ -665,7 +670,7 @@ def visibility(resource_id: str, body: S.ToggleIn, user=Depends(admin), db=Depen
 
 @app.post('/api/workspace/resources/{resource_id}/qr')
 def rotate_qr(resource_id: str, user=Depends(manager), db=Depends(get_db)):
-    resource = require(db.get(Resource, resource_id))
+    resource = require(db.scalar(select(Resource).where(Resource.id == resource_id).with_for_update()))
     scope(user, resource)
     if resource.kind != 'venue' or not resource.published or resource.deleted or not resource.enabled:
         raise HTTPException(409, 'QR можно выдать только опубликованному заведению')
@@ -762,7 +767,9 @@ def stats(start: date | None = None, end: date | None = None, venue_id: str = ''
 
 def visible_accounts():
     archived = select(Organization.id).where(Organization.deleted_at.is_not(None))
-    return or_(User.organization_id.is_(None), User.organization_id.not_in(archived))
+    removed = select(Partner.id).where(Partner.deleted_at.is_not(None))
+    return (or_(User.organization_id.is_(None), User.organization_id.not_in(archived)) &
+            or_(User.partner_id.is_(None), User.partner_id.not_in(removed)))
 
 
 def live_org(db, org_id):
@@ -854,9 +861,41 @@ def edit_org(org_id: str, body: S.OrganizationIn, user=Depends(admin), db=Depend
     return {'ok': True}
 
 
+def live_partner(db, partner_id):
+    return require(db.scalar(select(Partner).where(
+        Partner.id == partner_id, Partner.deleted_at.is_(None)).with_for_update()),
+        'Партнёр не найден')
+
+
+@app.delete('/api/admin/partners/{partner_id}')
+def remove_partner(partner_id: str, user=Depends(admin), db=Depends(get_db)):
+    partner = live_partner(db, partner_id)
+    partner.active = False
+    partner.deleted_at = now()
+    resources = select(Resource.id).where(Resource.partner_id == partner_id)
+    accounts = select(User.id).where(User.partner_id == partner_id)
+
+    # Retain foreign keys for prior visits and audit records.
+    db.execute(update(Resource).where(Resource.partner_id == partner_id).values(
+        deleted=True, enabled=False, qr_hash=None, version=Resource.version + 1))
+    db.execute(update(Revision).where(Revision.resource_id.in_(resources),
+               Revision.status == 'pending').values(status='rejected', reason='Партнёр удалён',
+               moderator_id=user.id, reviewed_at=partner.deleted_at))
+    db.execute(delete(Favorite).where(Favorite.venue_id.in_(resources)))
+    db.execute(delete(Session).where(Session.user_id.in_(accounts)))
+    db.execute(update(PushDevice).where(PushDevice.user_id.in_(accounts)).values(active=False))
+    db.execute(update(User).where(User.partner_id == partner_id, User.role == 'partner').values(
+        username=None, status='blocked', status_reason='Партнёр удалён'))
+    session_events.publish(db, 'partner:'+partner_id)
+    session_events.publish(db, 'catalog')
+    audit(db, user, 'partner_deleted', partner_id, name=partner.name)
+    db.commit()
+    return {'ok': True}
+
+
 @app.get('/api/admin/partners')
 def partners(user=Depends(admin), db=Depends(get_db)):
-    return [dict(id=r.id, name=r.name, active=r.active) for r in db.scalars(select(Partner).order_by(Partner.name)).all()]
+    return [dict(id=r.id, name=r.name, active=r.active) for r in db.scalars(select(Partner).where(Partner.deleted_at.is_(None)).order_by(Partner.name))]
 
 
 @app.post('/api/admin/partners', status_code=201)
@@ -871,7 +910,7 @@ def add_partner(body: S.PartnerIn, user=Depends(admin), db=Depends(get_db)):
 
 @app.put('/api/admin/partners/{partner_id}')
 def edit_partner(partner_id: str, body: S.PartnerIn, user=Depends(admin), db=Depends(get_db)):
-    r = require(db.get(Partner, partner_id))
+    r = live_partner(db, partner_id)
     r.name, r.active = body.name, body.active
     if not body.active:
         session_events.publish(db, 'partner:'+partner_id)
@@ -885,7 +924,7 @@ def create_account(db, body, actor):
     if body.organization_id:
         live_org(db, body.organization_id)
     if body.partner_id:
-        require(db.get(Partner, body.partner_id), 'Партнёр не найден')
+        live_partner(db, body.partner_id)
     password = new_password()
     values = body.model_dump()
     values['username'] = values['username'].casefold() if values['username'] else None
@@ -973,7 +1012,7 @@ def import_accounts(organization_id: str, file: UploadFile = File(...),
 
 @app.post('/api/admin/accounts/{account_id}/status')
 def account_status(account_id: str, body: S.StatusIn, user=Depends(admin), db=Depends(get_db)):
-    person = require(db.scalar(select(User).where(User.id == account_id).with_for_update()))
+    person = require(db.scalar(select(User).where(User.id == account_id, visible_accounts()).with_for_update()))
     if person.id == user.id:
         raise HTTPException(409, 'Нельзя закрыть собственный доступ')
     if body.status == 'dismissed' and person.role != 'member':
@@ -991,7 +1030,7 @@ def account_status(account_id: str, body: S.StatusIn, user=Depends(admin), db=De
 
 @app.post('/api/admin/accounts/{account_id}/reset-password')
 def reset_password(account_id: str, user=Depends(admin), db=Depends(get_db)):
-    person = require(db.get(User, account_id))
+    person = require(db.scalar(select(User).where(User.id == account_id, visible_accounts())))
     if person.id == user.id:
         raise HTTPException(409, 'Свой пароль меняйте в профиле')
     session_events.publish(db, person.id)

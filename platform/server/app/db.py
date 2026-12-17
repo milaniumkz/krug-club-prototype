@@ -30,6 +30,7 @@ class Organization(Base):
 
 class Partner(Base):
     __tablename__ = 'partners'
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     name: Mapped[str] = mapped_column(String(240))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
