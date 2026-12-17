@@ -1,0 +1,411 @@
+{
+  "count": 45,
+  "seconds": 3206.29,
+  "lessons": [
+    {
+      "id": "O01",
+      "title": "Кабинет организации на компьютере",
+      "seconds": 166.6,
+      "bytes": 3110919,
+      "steps": 16,
+      "role": "organization",
+      "sha256": "77216a63e781d0191e22acd288d5b5504a104d79f792bc5e423dc5263e10a1b4"
+    },
+    {
+      "id": "O02",
+      "title": "Кабинет организации на телефоне",
+      "seconds": 166.6,
+      "bytes": 3336081,
+      "steps": 16,
+      "role": "organization",
+      "sha256": "040caa3a98b83f1858646a21f5d9b9580e351151380fad573d976357a02035f3"
+    },
+    {
+      "id": "A01",
+      "title": "Первый вход администратора",
+      "seconds": 77.3,
+      "bytes": 1856652,
+      "steps": 9,
+      "role": "admin",
+      "sha256": "5f2892acbf98d9e4b2fb9318f2ffd3dbdd76a05a54087744c647cbc4c34d432c"
+    },
+    {
+      "id": "A02",
+      "title": "Статистика и выгрузка операций",
+      "seconds": 77.37,
+      "bytes": 2216090,
+      "steps": 8,
+      "role": "admin",
+      "sha256": "e456aca07b3be31d21a0dd86b1d8c9176bcb3a890d53113f64adf76a3b642a3a"
+    },
+    {
+      "id": "A03",
+      "title": "Организации: создание и доступ",
+      "seconds": 102.9,
+      "bytes": 1878380,
+      "steps": 10,
+      "role": "admin",
+      "sha256": "ccde3b415d5aaf6e42ba04750a096de8bb4c02638a596f0219fd1d36fe7707ef"
+    },
+    {
+      "id": "A04",
+      "title": "Партнёрские компании",
+      "seconds": 86.3,
+      "bytes": 1503033,
+      "steps": 9,
+      "role": "admin",
+      "sha256": "60bc70d8116c02d0535a0f09a32c6d7d386be4d12ff709da17c73a1415775d13"
+    },
+    {
+      "id": "A05",
+      "title": "Доступ представителю партнёра",
+      "seconds": 71.9,
+      "bytes": 3710811,
+      "steps": 9,
+      "role": "admin",
+      "sha256": "4e471bd1540e7adfe6014d0bccf3417171d6a8ade5f3693f802e3e014339d6e8"
+    },
+    {
+      "id": "A06",
+      "title": "Дополнительный администратор",
+      "seconds": 64.13,
+      "bytes": 1595083,
+      "steps": 8,
+      "role": "admin",
+      "sha256": "1c0cc5a19e0f191e1a273056ecf1db565accd70cea1a8b1a89b86bc6e494535e"
+    },
+    {
+      "id": "A07",
+      "title": "Добавление одного сотрудника",
+      "seconds": 75.8,
+      "bytes": 1906758,
+      "steps": 9,
+      "role": "admin",
+      "sha256": "cb1b80ad00d84e361ed20a2bdde08eb6183164ef3d2ecb2ef442a0e41456bb10"
+    },
+    {
+      "id": "A08",
+      "title": "Массовая загрузка сотрудников из Excel",
+      "seconds": 88.0,
+      "bytes": 1945142,
+      "steps": 8,
+      "role": "admin",
+      "sha256": "adda24c8957ec414fd32a01041a49642843d20d2f30080d998849bbcf66f0161"
+    },
+    {
+      "id": "A09",
+      "title": "Поиск и фильтры сотрудников",
+      "seconds": 80.4,
+      "bytes": 1658737,
+      "steps": 7,
+      "role": "admin",
+      "sha256": "44c282bd22ea378398f3f6eb77abb1d1510fb2c6560e0cba43b439851f606a36"
+    },
+    {
+      "id": "A10",
+      "title": "Восстановление доступа: временный пароль",
+      "seconds": 56.67,
+      "bytes": 3934619,
+      "steps": 7,
+      "role": "admin",
+      "sha256": "054dcd1e2d0424cd838438d85eafbae5c5114082bfbff8b2787328a5b53ffa16"
+    },
+    {
+      "id": "A11",
+      "title": "Блокировка и восстановление участника",
+      "seconds": 65.13,
+      "bytes": 1969015,
+      "steps": 9,
+      "role": "admin",
+      "sha256": "4f402e6341c973404f1d3c3d7a3dda9c4d10b8d793e3c7370833897f89615f1a"
+    },
+    {
+      "id": "A12",
+      "title": "Увольнение: удаление из клуба",
+      "seconds": 58.83,
+      "bytes": 1876826,
+      "steps": 7,
+      "role": "admin",
+      "sha256": "8f8187903990015f1c785d39f9c37e0116eb013673f94985958358c690903531"
+    },
+    {
+      "id": "A13",
+      "title": "Полная карточка заведения",
+      "seconds": 159.7,
+      "bytes": 2989705,
+      "steps": 19,
+      "role": "admin",
+      "sha256": "3f763251917a3e393b19d24606f34c0cd8fdc604fa4eff9f49f165e653fc95be"
+    },
+    {
+      "id": "A14",
+      "title": "Модерация: одобрить публикацию",
+      "seconds": 54.5,
+      "bytes": 3923125,
+      "steps": 5,
+      "role": "admin",
+      "sha256": "4913e3b4296ed8dde0b06c15a569664a7f0f2cfc215133e07ba5385339e316cd"
+    },
+    {
+      "id": "A15",
+      "title": "Модерация: отклонить с объяснением",
+      "seconds": 49.43,
+      "bytes": 3754613,
+      "steps": 6,
+      "role": "admin",
+      "sha256": "f25450c1757d00d5012fc7345a06cde25d0888c0a436bce2912949682c5c723d"
+    },
+    {
+      "id": "A16",
+      "title": "Срочно скрыть или вернуть заведение",
+      "seconds": 51.93,
+      "bytes": 3335243,
+      "steps": 7,
+      "role": "admin",
+      "sha256": "4b748f73cba649d43117855d1a4c59b2de92ca6faf3d8c5629e11f04aaf5a0c4"
+    },
+    {
+      "id": "A17",
+      "title": "Удаление заведения через модерацию",
+      "seconds": 66.25,
+      "bytes": 5633817,
+      "steps": 8,
+      "role": "admin",
+      "sha256": "6f924ef627b0baf7c08940ef6f255c63d58044c390c7373ce0b449d173dee45b"
+    },
+    {
+      "id": "A18",
+      "title": "Обращения: ответ сотруднику",
+      "seconds": 44.83,
+      "bytes": 2412127,
+      "steps": 5,
+      "role": "admin",
+      "sha256": "31cab62a476b0b43995582972b813203ec2702246810aa93834ec6e60799f967"
+    },
+    {
+      "id": "A19",
+      "title": "Журнал действий",
+      "seconds": 35.57,
+      "bytes": 2083291,
+      "steps": 3,
+      "role": "admin",
+      "sha256": "5352dd807c7cb9aedb6b933af94c18daa1b42ba33bdd7e9dbe74cd529cbb1724"
+    },
+    {
+      "id": "A20",
+      "title": "Уведомления администратора",
+      "seconds": 32.23,
+      "bytes": 1494467,
+      "steps": 3,
+      "role": "admin",
+      "sha256": "c3140d9c3a7d2a34cc6cecd5c84ab164ca59bfde5da20a5b4fc64503fb9891c8"
+    },
+    {
+      "id": "A21",
+      "title": "Название, логотип и цвета",
+      "seconds": 64.77,
+      "bytes": 4205379,
+      "steps": 7,
+      "role": "admin",
+      "sha256": "edbcc7891b4a703341d62764540002c69232ee0b201a79a1b833177d599c7248"
+    },
+    {
+      "id": "A22",
+      "title": "Тексты, языки и главное меню",
+      "seconds": 73.1,
+      "bytes": 4376774,
+      "steps": 8,
+      "role": "admin",
+      "sha256": "7f398ba67ca98b09f6c412ac3389a86d42a28e524acde35aabd44dd3dc0e34d8"
+    },
+    {
+      "id": "A23",
+      "title": "Доступность разделов и обслуживание",
+      "seconds": 75.05,
+      "bytes": 5138525,
+      "steps": 8,
+      "role": "admin",
+      "sha256": "780eb7e6f189c38c5d1bc4848b8e5ca671683383e5997c9250f403f152ef3cff"
+    },
+    {
+      "id": "A24",
+      "title": "Контакты поддержки и частые вопросы",
+      "seconds": 95.33,
+      "bytes": 5618417,
+      "steps": 12,
+      "role": "admin",
+      "sha256": "3ac8d13fb1bbc5b7f1d4ae42888be04d7137c3060a0fa4081b989f634a6d5cc3"
+    },
+    {
+      "id": "A25",
+      "title": "Политика конфиденциальности и условия",
+      "seconds": 56.27,
+      "bytes": 4047523,
+      "steps": 6,
+      "role": "admin",
+      "sha256": "17f83fea896edeb6bab8f22ff54008f3fda5342f05a88d48f58109cbc8f18bbd"
+    },
+    {
+      "id": "A26",
+      "title": "Версии приложений и обновления",
+      "seconds": 77.17,
+      "bytes": 5020060,
+      "steps": 8,
+      "role": "admin",
+      "sha256": "9923e876d548875673c727f82cab3681eef927c82a4a24a0981036c149cbaec3"
+    },
+    {
+      "id": "A27",
+      "title": "Профиль и активные сессии",
+      "seconds": 36.83,
+      "bytes": 2438799,
+      "steps": 4,
+      "role": "admin",
+      "sha256": "3493f3343473552cd090f16519fc8b3f16baa67183c7f56701a3d5219985cd03"
+    },
+    {
+      "id": "A28",
+      "title": "Баннеры в административном кабинете",
+      "seconds": 80.07,
+      "bytes": 1504012,
+      "steps": 9,
+      "role": "admin",
+      "sha256": "8b3357283fd8d7269fe1a36e5983f3fc345cc36f702ee802b114df22d450166f"
+    },
+    {
+      "id": "P01",
+      "title": "Вход партнёра и навигация",
+      "seconds": 55.01,
+      "bytes": 4079068,
+      "steps": 6,
+      "role": "partner",
+      "sha256": "ff4a887d5f0591a63210f7c84185719c5654b6c12fa0237cd592dac2ed8d0e07"
+    },
+    {
+      "id": "P02",
+      "title": "Статистика своих заведений",
+      "seconds": 47.7,
+      "bytes": 2821802,
+      "steps": 6,
+      "role": "partner",
+      "sha256": "3dac2fe6be081fb04e1d36c9fbf7e68b4d2f59057b0c3a14235db6d8379f1041"
+    },
+    {
+      "id": "P03",
+      "title": "Добавить заведение или филиал",
+      "seconds": 151.17,
+      "bytes": 2848751,
+      "steps": 18,
+      "role": "partner",
+      "sha256": "cb940bd330e433b670f9df31d5fe48f320f3acfe2eab12c049c08bdaf44ef508"
+    },
+    {
+      "id": "P04",
+      "title": "Изменить скидку и условия",
+      "seconds": 70.23,
+      "bytes": 1420028,
+      "steps": 7,
+      "role": "partner",
+      "sha256": "77004502a6830419637891eca3bc3fdb789d2a601b1213fa25b9f2ea81b9f8b8"
+    },
+    {
+      "id": "P05",
+      "title": "Исправить отклонённую заявку",
+      "seconds": 45.53,
+      "bytes": 3069714,
+      "steps": 6,
+      "role": "partner",
+      "sha256": "e0a195212f0d391b8c5911fc099c367fb913ff4e9b5969a50c13d980b28399d8"
+    },
+    {
+      "id": "P06",
+      "title": "Создать рекламный баннер",
+      "seconds": 71.8,
+      "bytes": 1365353,
+      "steps": 8,
+      "role": "partner",
+      "sha256": "8700d61897d15a913f67435a567d6a27b79f98e910ac1e225a08ca2f0cecf51c"
+    },
+    {
+      "id": "P07",
+      "title": "Удалить баннер или заведение",
+      "seconds": 47.67,
+      "bytes": 3720054,
+      "steps": 7,
+      "role": "partner",
+      "sha256": "8e0ac894ac9036fe1914654d9610cd32b108ec5bcda44c8ad3d346b85c91cfca"
+    },
+    {
+      "id": "P08",
+      "title": "Выдать QR-код и сохранить для печати",
+      "seconds": 67.4,
+      "bytes": 4492699,
+      "steps": 7,
+      "role": "partner",
+      "sha256": "a1755c9799d207968d1060fe708bbcb4e28b1fb31ea891b9f720d25e92662da9"
+    },
+    {
+      "id": "P09",
+      "title": "Уведомления и решения модерации",
+      "seconds": 53.83,
+      "bytes": 1034970,
+      "steps": 5,
+      "role": "partner",
+      "sha256": "f69109505d9cce9042776b43fb9288e80c2c67a546e6de60cf8843e27ce40093"
+    },
+    {
+      "id": "P10",
+      "title": "Поддержка: задать вопрос",
+      "seconds": 49.07,
+      "bytes": 2957642,
+      "steps": 7,
+      "role": "partner",
+      "sha256": "9d23bbd0d40e13a1f49d95bb77423e36965fb7fb663b07cebe77c054fe0bd36c"
+    },
+    {
+      "id": "P11",
+      "title": "Профиль, пароль и язык",
+      "seconds": 40.01,
+      "bytes": 2883781,
+      "steps": 5,
+      "role": "partner",
+      "sha256": "05078761c8a159a441d649ce98e0450f3257b69b853fbcc0cda1b7753b2e1646"
+    },
+    {
+      "id": "P12",
+      "title": "Фотография профиля: загрузить и удалить",
+      "seconds": 35.97,
+      "bytes": 3437964,
+      "steps": 5,
+      "role": "partner",
+      "sha256": "e8a267ac81174e40fb9d44dbda4d455cfeb3223dbf66d857f2bd3cb08b4a1c34"
+    },
+    {
+      "id": "P13",
+      "title": "Сменить личный пароль",
+      "seconds": 40.87,
+      "bytes": 2863998,
+      "steps": 7,
+      "role": "partner",
+      "sha256": "2e5a5898c523d3a532a28d0caff81c9c65bca9a8e2d16b7b9ae0f89594a66cbb"
+    },
+    {
+      "id": "P14",
+      "title": "Календарь срока действия предложения",
+      "seconds": 68.57,
+      "bytes": 4346424,
+      "steps": 9,
+      "role": "partner",
+      "sha256": "5ef2416059a24787ce55380b79d945ef3354fa9cce0167265e6d06ac1aa387ca"
+    },
+    {
+      "id": "P15",
+      "title": "Первый вход и замена временного пароля",
+      "seconds": 70.5,
+      "bytes": 3954322,
+      "steps": 9,
+      "role": "partner",
+      "sha256": "c2848f36d10434cfa4984cd89a5e3f56f66684690c8a333734d867f44f7a364b"
+    }
+  ]
+}
