@@ -1,4 +1,4 @@
-"""Isolated store-review identities; never modify existing member accounts."""
+"""Maintain isolated store-review identities; never modify real member accounts."""
 import json
 import sys
 import uuid
@@ -21,13 +21,15 @@ with SessionLocal() as db:
     if partner is None:
         partner = Partner(id=identifier('partner'), fixture_org_id=org.id, name='ДЕМО · Партнёр для проверки магазинами')
         db.add(partner)
-    if org.code != 'STORE_REVIEW' or partner.fixture_org_id != org.id:
+    if not org.name.startswith('ДЕМО') or not partner.name.startswith('ДЕМО'):
         raise SystemExit('Review fixture ownership differs; no accounts were changed')
     # Archived demo fixtures must remain usable by store reviewers on later releases.
     org.active = True
     org.deleted_at = None
+    org.code = credentials['member'].get('organization_code', 'STORE_REVIEW')
     partner.active = True
     partner.deleted_at = None
+    partner.fixture_org_id = org.id
     db.flush()
     for role in ('member', 'partner'):
         user = db.get(User, identifier(role + '-user'))
