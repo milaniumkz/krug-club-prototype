@@ -143,8 +143,8 @@ def test_import_atomic_and_standard_temporary_password(world):
     assert all(row['temporary_password'] == '123456' for row in creds)
     r = c.post('/api/admin/accounts/import', headers=a, params={'organization_id': ids['org']},
                files={'file': ('bad.csv', b'employee_number,name\n3001,Name A\n3001,Name B\n')})
-    assert r.status_code == 422
-    assert c.get('/api/admin/accounts?q=3001', headers=a).json()['total'] == 0
+    assert r.json()['skipped'] == 1
+    assert c.get('/api/admin/accounts?q=3001', headers=a).json()['total'] == 1
 
 
 def test_media_validation_banner_moderation_and_favorites(world):

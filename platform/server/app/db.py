@@ -22,6 +22,7 @@ class Base(DeclarativeBase):
 class Organization(Base):
     __tablename__ = 'organizations'
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     code: Mapped[str] = mapped_column(String(40), unique=True)
     name: Mapped[str] = mapped_column(String(240))
     active: Mapped[bool] = mapped_column(Boolean, default=True)

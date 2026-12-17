@@ -87,7 +87,8 @@ def current_user(request: Request, db=Depends(get_db)):
         raise HTTPException(401, 'Войдите в систему')
     _, user, organization_active, partner_active = row
     expected_role = portal_role(request)
-    if expected_role and user.role != expected_role:
+    portal = 'admin' if user.role == 'organization' else user.role
+    if expected_role and portal != expected_role:
         raise HTTPException(403, 'Эта учётная запись предназначена для другого кабинета')
     if user.role == 'member' and user.member_until and user.member_until < now():
         raise HTTPException(403, 'Срок членства истёк. Обратитесь в профсоюз')

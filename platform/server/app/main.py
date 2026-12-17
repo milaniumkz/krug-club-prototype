@@ -247,7 +247,10 @@ def login(body: S.Login, request: Request, response: Response, db=Depends(get_db
     query = select(User).where(or_(
         (User.role == 'member') & (User.employee_number == body.identifier),
         (User.role != 'member') & (User.username == body.identifier.casefold())))
-    if role:
+    query = query.where(visible_accounts())
+    if role == 'admin':
+        query = query.where(User.role.in_(['admin', 'organization']))
+    elif role:
         query = query.where(User.role == role)
     if body.organization_code:
         org = db.scalar(select(Organization).where(Organization.code == body.organization_code))
@@ -757,10 +760,73 @@ def stats(start: date | None = None, end: date | None = None, venue_id: str = ''
 
 
 
+def visible_accounts():
+    archived = select(Organization.id).where(Organization.deleted_at.is_not(None))
+    return or_(User.organization_id.is_(None), User.organization_id.not_in(archived))
+
+
+def live_org(db, org_id):
+    return require(db.scalar(select(Organization).where(
+        Organization.id == org_id, Organization.deleted_at.is_(None)).with_for_update()),
+        'Организация не найдена')
+
+
+def provision_org(db, org, actor):
+    # Keep the login unpredictable because the initial password is shared.
+    login = 'org-' + secrets.token_hex(12)
+    account = User(role='organization', name=org.name, organization_id=org.id,
+                   username=login, password_hash=hash_password(new_password()), must_change_password=True)
+    db.add(account)
+    db.flush()
+    audit(db, actor, 'account_created', account.id, role=account.role)
+    return login
+
+
+@app.get('/api/organization/directory')
+def directory(user=Depends(ready_user), db=Depends(get_db)):
+    if user.role != 'organization' or not user.organization_id:
+        raise HTTPException(403, 'Нужен доступ организации')
+    employees = db.scalars(select(User).where(User.role == 'member',
+                           User.organization_id == user.organization_id).order_by(User.name))
+    partner_ids = {v.partner_id for v in public_venues(db, user)}
+    partners = db.scalars(select(Partner).where(Partner.id.in_(partner_ids)).order_by(Partner.name))
+    return dict(employees=[dict(name=u.name, number=u.employee_number, status=u.status) for u in employees],
+                partners=[dict(name=p.name) for p in partners])
+
+
 @app.get('/api/admin/organizations')
 def organizations(user=Depends(admin), db=Depends(get_db)):
-    return [dict(id=r.id, code=r.code, name=r.name, active=r.active)
-            for r in db.scalars(select(Organization).order_by(Organization.name)).all()]
+    logins = dict(db.execute(select(User.organization_id, User.username).where(
+        User.role == 'organization')).all())
+    return [dict(id=r.id, code=r.code, name=r.name, active=r.active, login=logins.get(r.id))
+            for r in db.scalars(select(Organization).where(
+                Organization.deleted_at.is_(None)).order_by(Organization.name))]
+
+
+@app.post('/api/admin/organizations/{org_id}/access')
+def grant_org_access(org_id: str, user=Depends(admin), db=Depends(get_db)):
+    org = live_org(db, org_id)
+    if db.scalar(select(User.id).where(User.organization_id == org_id, User.role == 'organization')):
+        raise HTTPException(409, 'Логин уже создан')
+    login = provision_org(db, org, user)
+    db.commit()
+    return dict(login=login, temporary_password=new_password())
+
+
+@app.delete('/api/admin/organizations/{org_id}')
+def remove_org(org_id: str, user=Depends(admin), db=Depends(get_db)):
+    org = live_org(db, org_id)
+    org.active = False
+    org.deleted_at = now()
+    org.code = str(uuid.uuid4())
+    ids = select(User.id).where(User.organization_id == org_id)
+    db.execute(delete(Session).where(Session.user_id.in_(ids)))
+    db.query(PushDevice).filter(PushDevice.user_id.in_(ids)).update({'active': False})
+    session_events.publish(db, 'org:'+org_id)
+    session_events.publish(db, 'catalog')
+    audit(db, user, 'organization_deleted', org_id)
+    db.commit()
+    return {'ok': True}
 
 
 @app.post('/api/admin/organizations', status_code=201)
@@ -768,14 +834,16 @@ def add_org(body: S.OrganizationIn, user=Depends(admin), db=Depends(get_db)):
     r = Organization(**body.model_dump())
     db.add(r)
     db.flush()
+    login = provision_org(db, r, user)
     audit(db, user, 'organization_created', r.id)
     db.commit()
-    return dict(id=r.id, code=r.code, name=r.name, active=r.active)
+    return dict(id=r.id, code=r.code, name=r.name, active=r.active, login=login, temporary_password=new_password())
 
 
 @app.put('/api/admin/organizations/{org_id}')
 def edit_org(org_id: str, body: S.OrganizationIn, user=Depends(admin), db=Depends(get_db)):
-    r = require(db.get(Organization, org_id))
+    r = live_org(db, org_id)
+    db.query(User).filter(User.organization_id == org_id, User.role == 'organization').update({'name': body.name})
     for k, value in body.model_dump().items():
         setattr(r, k, value)
     if not body.active:
@@ -815,7 +883,7 @@ def edit_partner(partner_id: str, body: S.PartnerIn, user=Depends(admin), db=Dep
 
 def create_account(db, body, actor):
     if body.organization_id:
-        require(db.get(Organization, body.organization_id), 'Организация не найдена')
+        live_org(db, body.organization_id)
     if body.partner_id:
         require(db.get(Partner, body.partner_id), 'Партнёр не найден')
     password = new_password()
@@ -834,7 +902,7 @@ def create_account(db, body, actor):
 def accounts(q: str = '', organization_id: str = '', status: str = '',
              limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
              user=Depends(admin), db=Depends(get_db)):
-    query = select(User)
+    query = select(User).where(visible_accounts())
     if q:
         # Literal substring: do not interpret SQL LIKE wildcard characters from input.
         safe = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
@@ -862,35 +930,45 @@ def import_template(user=Depends(admin)):
 
 
 @app.post('/api/admin/accounts/import')
-async def import_accounts(organization_id: str, file: UploadFile = File(...),
-                          user=Depends(admin), db=Depends(get_db)):
-    require(db.get(Organization, organization_id), 'Организация не найдена')
-    raw = await file.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        raise HTTPException(413, 'Файл не больше 1 МБ')
+def import_accounts(organization_id: str, file: UploadFile = File(...),
+                    user=Depends(admin), db=Depends(get_db)):
+    raw = file.file.read(8 * 1024 * 1024 + 1)
+    if len(raw) > 8 * 1024 * 1024:
+        raise HTTPException(413, 'Файл не больше 8 МБ')
     try:
         rows = read_members(raw, file.filename)
-        prepared, seen = [], set()
-        for row in rows:
-            line = row['_line']
-            account = S.AccountIn(name=row.get('name', ''), employee_number=row.get('employee_number', ''),
-                                  phone=row.get('phone') or None, organization_id=organization_id)
-            if account.employee_number in seen:
-                raise ValueError(f'Повтор табельного номера в строке {line}')
-            seen.add(account.employee_number)
-            prepared.append(account)
-        existing = db.scalar(select(User.id).where(User.organization_id == organization_id,
-                                                   User.employee_number.in_(seen)).limit(1))
-        if existing:
-            raise ValueError('В файле есть уже добавленный работник; загрузка отменена целиком')
-    except (ValueError, UnicodeError) as exc:
+    except ValueError as exc:
         raise HTTPException(422, str(exc)[:1000]) from None
+    live_org(db, organization_id)
+    seen = set(db.scalars(select(User.employee_number).where(User.organization_id == organization_id)))
     credentials = []
-    for account in prepared:
-        person, password = create_account(db, account, user)
-        credentials.append({'employee_number': person.employee_number, 'temporary_password': password})
+    password = new_password()
+    # Only the public bootstrap password is common to this batch.
+    # Personal passwords are independently salted on mandatory first change.
+    initial_hash = hash_password(password)
+    for row in rows:
+        number = row.get('employee_number', '')
+        if number and number in seen:
+            continue
+        if 'name' not in row:
+            if not row.get('last') or not row.get('first'):
+                raise HTTPException(422, f"Заполните фамилию и имя в строке {row['_line']}")
+            row['name'] = ' '.join(row.get(k, '') for k in ('last', 'first', 'middle')).strip()
+        try:
+            account = S.AccountIn(name=row['name'], employee_number=number,
+                                  phone=row.get('phone') or None, organization_id=organization_id)
+        except ValueError:
+            raise HTTPException(422, f"Проверьте данные в строке {row['_line']}") from None
+        seen.add(number)
+        person = User(**account.model_dump(), id=str(uuid.uuid4()), password_hash=initial_hash,
+                      must_change_password=True)
+        db.add(person)
+        audit(db, user, 'account_created', person.id, role=person.role)
+        credentials.append({'employee_number': number, 'temporary_password': password})
+        if len(credentials) % 500 == 0:
+            db.flush()
     db.commit()
-    return {'count': len(credentials), 'credentials': credentials}
+    return {'count': len(credentials), 'skipped': len(rows) - len(credentials), 'credentials': credentials}
 
 
 @app.post('/api/admin/accounts/{account_id}/status')

@@ -1385,7 +1385,7 @@ class ProfilePage extends StatelessWidget {
                     ? 'Табельный номер: ${s(api.user!["employee_number"])}'
                     : api.user!['role'] == 'partner'
                     ? 'Партнёр клуба'
-                    : 'Администратор',
+                    : human(api.user!['role']),
                 style: const TextStyle(color: Color(0xffe7dbef), fontSize: 12),
               ),
               if (s(

@@ -1,7 +1,13 @@
 """Run on the authorized host. Passwords generated here never enter repository/logs."""
 import json,os,secrets,subprocess,sys,time,zipfile
 from pathlib import Path
-ROOT=Path('/opt/qazaqmetal'); shared=ROOT/'shared'; release=ROOT/'releases'/'2.4.3-password-2cad07ade16e'
+import hashlib
+ROOT = Path('/opt/qazaqmetal')
+shared = ROOT/'shared'
+digest = hashlib.sha256((ROOT/'incoming/project.zip').read_bytes()).hexdigest()
+if digest != sys.argv[1]:
+    raise SystemExit('Release checksum mismatch')
+release = ROOT/'releases'/digest
 def run(args,**kwargs):
     return subprocess.run(args,check=True,**kwargs)
 # Inspect before changing the host. Preserve existing services and app data.
@@ -69,11 +75,6 @@ if not (release/'qazaqmetal/platform/compose.yaml').exists():
             if not target.is_relative_to(release.resolve()):raise SystemExit('Unsafe package path')
         z.extractall(release)
 platform=release/'qazaqmetal/platform'
-# Apply the reviewed server-only policy to a new immutable release.
-import hashlib
-policy=(ROOT/'incoming'/'security-policy.py').read_bytes()
-assert hashlib.sha256(policy).hexdigest()=='c0a027421f57f0a77186992a9ab20d745368055adddc70578aacfc53816d5bb3', 'Policy checksum mismatch'
-(platform/'server/app/security.py').write_bytes(policy)
 (platform/'.env').unlink(missing_ok=True);(platform/'.env').symlink_to(config)
 for name in ('deploy/init-db.sh','scripts/backup.sh','scripts/restore.sh'):
     (platform/name).chmod(0o755)

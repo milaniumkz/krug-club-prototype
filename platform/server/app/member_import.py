@@ -11,7 +11,6 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
 HEADERS = ['№', 'Фамилия', 'Имя', 'Отчество', 'Табельный номер']
-MAX_ROWS = 500
 
 
 def template_bytes():
@@ -76,10 +75,9 @@ def read_members(raw, filename):
             book = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
             try:
                 sheet = book['Сотрудники'] if 'Сотрудники' in book.sheetnames else book.worksheets[0]
-                if sheet.max_row and sheet.max_row > 5000:
-                    raise ValueError('Слишком много строк в Excel')
+                sheet.reset_dimensions()
                 matrix = []
-                for cells in sheet.iter_rows(max_row=5001, max_col=20):
+                for cells in sheet.iter_rows(max_col=20):
                     if any(c.data_type == 'f' for c in cells):
                         raise ValueError('Используйте значения, а не формулы')
                     matrix.append([personnel_value(c) for c in cells])
@@ -107,14 +105,8 @@ def read_members(raw, filename):
         row = {k: str(v or '').strip() for k, v in zip(keys, values) if k}
         if not any(row.values()):
             continue
-        if 'name' not in row:
-            if not row.get('last') or not row.get('first'):
-                raise ValueError(f'Заполните фамилию и имя в строке {line}')
-            row['name'] = ' '.join(row.get(k, '') for k in ('last', 'first', 'middle')).strip()
         row['_line'] = line
         rows.append(row)
-        if len(rows) > MAX_ROWS:
-            raise ValueError('От 1 до 500 работников за одну загрузку')
     if not rows:
-        raise ValueError('Заполните лист «Сотрудники»: от 1 до 500 работников')
+        raise ValueError('Заполните лист «Сотрудники»: добавьте хотя бы одного работника')
     return rows

@@ -33,13 +33,13 @@ def test_excel_template_minimal_data_preserves_zeroes_and_optional_patronymic(wo
     assert c.get('/api/admin/accounts/import-template', headers=login(c, '1001')).status_code == 403
 
 
-def test_russian_csv_duplicate_and_formula_excel_fail_atomically(world):
+def test_russian_csv_skips_duplicates_and_rejects_formulas(world):
     c, _, ids = world
     admin = login(c, 'admin')
     csv = '№;Фамилия;Имя;Отчество;Табельный номер\n1;Петров;Петр;;003\n2;Сидоров;Иван;;003\n'
     assert c.post('/api/admin/accounts/import', headers=admin, params={'organization_id': ids['org']},
-                  files={'file': ('test.csv', csv.encode('utf-8-sig'))}).status_code == 422
-    assert c.get('/api/admin/accounts?q=003', headers=admin).json()['total'] == 0
+                  files={'file': ('test.csv', csv.encode('utf-8-sig'))}).json()['skipped'] == 1
+    assert c.get('/api/admin/accounts?q=003', headers=admin).json()['total'] == 1
     csv = '№;Фамилия;Имя;Отчество;Табельный номер\n1;Петров;Петр;;003\n'
     assert c.post('/api/admin/accounts/import', headers=admin, params={'organization_id': ids['org']},
                   files={'file': ('test.csv', csv.encode('utf-8-sig'))}).status_code == 200
@@ -74,3 +74,21 @@ def test_profile_photo_upload_persists_only_own_photo_and_delete(world):
     assert c.get('/api/auth/me', headers=member).json()['avatar_path'] == path
     assert c.delete('/api/me/avatar', headers=member).status_code == 200
     assert c.get('/api/auth/me', headers=member).json()['avatar_path'] is None
+
+
+def test_full_workbook_and_repeat(world):
+    c, _, ids = world
+    admin = login(c, 'admin')
+    body = filled_template(c, admin, [(i, 'Петров', 'Иван', '', str(i)) for i in range(1, 5011)])
+
+    def upload():
+        result = c.post('/api/admin/accounts/import', headers=admin, params={'organization_id': ids['org']},
+                        files={'file': ('employees.xlsx', body)})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    first = upload()
+    assert first['count'] == 5009 and first['skipped'] == 1
+    assert first['credentials'][-1]['employee_number'] == '5010'
+    assert upload() == {'count': 0, 'skipped': 5010, 'credentials': []}
+    login(c, '1001')  # existing password still works

@@ -82,6 +82,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   @override
   Widget build(BuildContext context) {
     SettingsScope.watch(context);
+    if (widget.api.user!['role'] == 'organization') {
+      return OrganizationCabinet(api: widget.api);
+    }
     final admin = widget.api.user!['role'] == 'admin';
     final menu = [
       'overview',
@@ -1426,6 +1429,86 @@ Future<String?> askText(BuildContext context, String title) async {
   return result;
 }
 
+class OrganizationCabinet extends StatelessWidget {
+  final Api api;
+  const OrganizationCabinet({super.key, required this.api});
+
+  @override
+  Widget build(BuildContext context) => DefaultTabController(
+    length: 3,
+    child: Scaffold(
+      appBar: AppBar(
+        title: Text(s(api.user!['name'])),
+        bottom: TabBar(
+          tabs: [
+            Tab(text: tx('Сотрудники')),
+            Tab(text: tx('Партнёры')),
+            Tab(text: tx('Профиль')),
+          ],
+        ),
+      ),
+      body: LoadView(
+        load: () => api.get('/organization/directory'),
+        builder: (data, refresh) => TabBarView(
+          children: [
+            for (final key in ['employees', 'partners'])
+              _directory(rows(data[key]), refresh),
+            ProfilePage(api: api),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _directory(List<Json> entries, Future<void> Function() refresh) =>
+      RefreshIndicator(
+        onRefresh: refresh,
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          itemCount: entries.isEmpty ? 1 : entries.length,
+          itemBuilder: (context, index) {
+            if (entries.isEmpty) return const AppText('Нет данных');
+            final item = entries[index];
+            return ListTile(
+              leading: Icon(
+                item['number'] == null
+                    ? Icons.handshake_outlined
+                    : Icons.person_outline,
+              ),
+              title: Text(s(item['name'])),
+              subtitle: item['number'] == null
+                  ? null
+                  : Text('№ ${item["number"]} · ${human(item["status"])}'),
+            );
+          },
+        ),
+      );
+}
+
+Future<void> showOrgLogin(
+  BuildContext context,
+  dynamic data,
+) => showDialog<void>(
+  context: context,
+  builder: (ctx) => AlertDialog(
+    title: const AppText('Сохраните данные для первого входа'),
+    content: SelectableText(
+      'Логин: ${data["login"]}\nВременный пароль: ${data["temporary_password"]}\nПри входе в админку пароль нужно сменить.',
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Clipboard.setData(ClipboardData(text: data['login'])),
+        child: const AppText('Скопировать логин'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(ctx),
+        child: const AppText('Сохранено'),
+      ),
+    ],
+  ),
+);
+
 class EntitiesPage extends StatelessWidget {
   final Api api;
   final String kind;
@@ -1464,8 +1547,60 @@ class EntitiesPage extends StatelessWidget {
                   color: purple,
                 ),
                 title: AppText(s(e['name']), style: titleStyle(22)),
-                subtitle: AppText(
-                  '${s(e["code"])} · ${e["active"] == true ? "Активна" : "Отключена"}',
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppText(
+                      '${s(e["code"])} · ${e["active"] == true ? "Активна" : "Отключена"}',
+                    ),
+                    if (kind == 'organizations') ...[
+                      if (e['login'] != null)
+                        SelectableText('Логин: ${e["login"]}'),
+                      Wrap(
+                        children: [
+                          if (e['login'] == null)
+                            TextButton(
+                              onPressed: () async {
+                                try {
+                                  final data = await api.post(
+                                    '/admin/organizations/${e["id"]}/access',
+                                  );
+                                  if (context.mounted) {
+                                    await showOrgLogin(context, data);
+                                  }
+                                  await refresh();
+                                } catch (error) {
+                                  if (context.mounted) toast(context, error);
+                                }
+                              },
+                              child: const AppText('Создать логин'),
+                            ),
+                          TextButton.icon(
+                            icon: const Icon(Icons.delete_outline),
+                            label: const AppText('Удалить'),
+                            onPressed: () async {
+                              if (!await confirm(
+                                context,
+                                'Удалить ${e["name"]}?',
+                                'Организация и её сотрудники исчезнут из списков и потеряют доступ. История сохранится.',
+                              )) {
+                                return;
+                              }
+                              try {
+                                await api.request(
+                                  'DELETE',
+                                  '/admin/organizations/${e["id"]}',
+                                );
+                                await refresh();
+                              } catch (error) {
+                                if (context.mounted) toast(context, error);
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
                 trailing: const Icon(Icons.edit_outlined),
                 onTap: () async {
@@ -1556,11 +1691,16 @@ class _EntityFormState extends State<EntityForm> {
                       'active': active,
                       if (widget.kind == 'organizations') 'code': code.text,
                     };
-                    await widget.api.request(
+                    final result = await widget.api.request(
                       widget.row == null ? 'POST' : 'PUT',
                       '/admin/${widget.kind}${widget.row == null ? '' : '/${widget.row!["id"]}'}',
                       d,
                     );
+                    if (context.mounted &&
+                        widget.kind == 'organizations' &&
+                        widget.row == null) {
+                      await showOrgLogin(context, result);
+                    }
                     if (context.mounted) Navigator.pop(context);
                   } catch (e) {
                     if (mounted) setState(() => error = '$e');
@@ -1592,7 +1732,11 @@ class _AccountsPageState extends State<AccountsPage> {
     super.dispose();
   }
 
-  Future<void> showCredentials(BuildContext context, String text) async {
+  Future<void> showCredentials(
+    BuildContext context,
+    String text, {
+    String? summary,
+  }) async {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1605,6 +1749,7 @@ class _AccountsPageState extends State<AccountsPage> {
                 'Пароли показываются один раз. Передавайте их каждому работнику отдельно. Не публикуйте общий список.',
               ),
               const SizedBox(height: 14),
+              if (summary != null) Text(summary),
               SelectableText(tx(text)),
             ],
           ),
@@ -1656,7 +1801,13 @@ class _AccountsPageState extends State<AccountsPage> {
       if (!mounted) return;
       final text =
           'employee_number,temporary_password\n${rows(result["credentials"]).map((c) => '${c["employee_number"]},${c["temporary_password"]}').join('\n')}';
-      await showCredentials(context, text);
+      final summary =
+          'Добавлено: ${result["count"]}. Пропущено повторов: ${result["skipped"]}.';
+      if (result['count'] == 0) {
+        toast(context, summary);
+      } else {
+        await showCredentials(context, text, summary: summary);
+      }
       refresh();
     } catch (e) {
       if (mounted) toast(context, e);
@@ -1730,7 +1881,7 @@ class _AccountsPageState extends State<AccountsPage> {
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 14),
           child: AppText(
-            'Excel или CSV: №, Фамилия, Имя, Отчество, Табельный номер. Отчество можно не заполнять. До 500 работников за загрузку. Организацию выберите перед загрузкой. Удаление из клуба — только при увольнении; за нарушение правил — блокировка.',
+            'Excel или CSV: №, Фамилия, Имя, Отчество, Табельный номер. Отчество можно не заполнять. Повторные табельные номера в одной организации пропускаются. Организацию выберите перед загрузкой. Удаление из клуба — только при увольнении; за нарушение правил — блокировка.',
             style: TextStyle(color: muted, fontSize: 12),
           ),
         ),

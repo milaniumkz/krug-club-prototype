@@ -1,16 +1,26 @@
 """GitHub runner deploy: verify the user-confirmed SSH key BEFORE password auth."""
-import base64,hashlib,json,os,secrets,shlex,socket,sys,time,urllib.request
+import base64,hashlib,json,os,secrets,socket,time,urllib.request
 from pathlib import Path
 import paramiko
+import subprocess, zipfile
 HOST='109.235.119.144';DOMAIN='qazaqmetal.109.235.119.144.sslip.io'
 EXPECTED='SHA256:Bt3HkaktjLmWe4tB1pOK9b8gOnHuxp+tvp1hhEDtxp8'
-PACKAGE='https://github.com/milaniumkz/krug-club-prototype/releases/download/qmetplus-2.4.3-2026-11-26/QMETplus_full_project.zip'
-SHA='8a7bfc45fef54abed4a1e3d66bb2e88dcbf8e1c084f8b43b652547624280bea2'
-ASSETS_PACKAGE='https://github.com/milaniumkz/krug-club-prototype/releases/download/qazaqmetal-2.2.1-2026-11-18/QazaqMetal_demo_assets.zip'
-ASSETS_SHA='f182e31a8f08045d9b4074cc87c08a33d013992e0e0afbcd3e975f2c7cbe6941'
 password=os.environ.pop('DEPLOY_SSH_PASSWORD','')
 key_path=os.environ.get('DEPLOY_KEY_FILE','')
 if not password and not key_path:raise SystemExit('Configure a deployment SSH key or password')
+subprocess.run(['bash', '.github/scripts/build_release.sh'], check=True)
+web = Path('platform/client/build/web')
+project = Path('project.zip')
+tracked = subprocess.check_output(['git', 'ls-files', '-z', 'platform/server', 'platform/deploy',
+    'platform/legal', 'platform/compose.yaml', 'platform/compose.push.yaml', 'platform/.dockerignore',
+    'platform/scripts/backup.sh', 'platform/scripts/restore.sh']).decode().strip('\0').split('\0')
+with zipfile.ZipFile(project, 'w', zipfile.ZIP_DEFLATED) as archive:
+    for name in tracked:
+        archive.write(name, 'qazaqmetal/' + name)
+    for path in web.rglob('*'):
+        if path.is_file():
+            archive.write(path, 'qazaqmetal/platform/web/' + path.relative_to(web).as_posix())
+sha = hashlib.sha256(project.read_bytes()).hexdigest()
 transport=paramiko.Transport(socket.create_connection((HOST,22),timeout=20))
 transport.get_security_options().key_types=('ssh-ed25519',)
 transport.start_client(timeout=20)
@@ -42,29 +52,10 @@ def command(value,stdin=None,timeout=2400):
     return ''.join(out)
 try:
     command('install -d -m 700 /opt/qazaqmetal/incoming')
-    command('curl -fL --retry 3 --connect-timeout 15 --max-time 180 '+shlex.quote(PACKAGE)+' -o /opt/qazaqmetal/incoming/project.zip')
-    command("echo '"+SHA+"  /opt/qazaqmetal/incoming/project.zip' | sha256sum --check --status")
-    for name in ('provision.py','seed_demo.py'):
-        sftp.put('.github/scripts/'+name,'/opt/qazaqmetal/incoming/'+name)
-    sftp.put('platform/server/app/security.py','/opt/qazaqmetal/incoming/security-policy.py')
-    command('python3 /opt/qazaqmetal/incoming/provision.py')
-    command('curl -fL --retry 3 --connect-timeout 15 --max-time 120 '+shlex.quote(ASSETS_PACKAGE)+' -o /opt/qazaqmetal/incoming/demo-assets.zip')
-    command("echo '"+ASSETS_SHA+"  /opt/qazaqmetal/incoming/demo-assets.zip' | sha256sum --check --status")
-    command("python3 -c \"import zipfile; zipfile.ZipFile('/opt/qazaqmetal/incoming/demo-assets.zip').extractall('/opt/qazaqmetal/incoming/demo-assets')\"")
-    command('cd /opt/qazaqmetal/current && docker compose cp /opt/qazaqmetal/incoming/seed_demo.py api:/tmp/seed_demo.py && docker compose cp /opt/qazaqmetal/incoming/demo-assets api:/tmp/qazaqmetal-demo-assets')
-    # Admin secret remains only in a root-readable host file, never in public artifacts/logs.
-    credentials='/opt/qazaqmetal/shared/admin-initial.json'
-    try:
-        with sftp.open(credentials) as f:admin=json.load(f)
-    except FileNotFoundError:
-        admin={'username':'qazaqmetal-admin','password':secrets.token_urlsafe(24)}
-        with sftp.open(credentials,'w') as f:f.write(json.dumps(admin))
-        sftp.chmod(credentials,0o600)
-    seed={'initial_password':'123456','admin_password':admin['password']}
-    result=command('cd /opt/qazaqmetal/current && docker compose exec -T api python /tmp/seed_demo.py',json.dumps(seed).encode())
-    state=json.loads(result.strip().splitlines()[-1]);Path('deployment-output').mkdir(exist_ok=True)
-    Path('deployment-output/demo-partners.json').write_text(json.dumps(state,ensure_ascii=False,indent=2))
-    command('cd /opt/qazaqmetal/current && docker compose exec -T -u 0 api rm -rf /tmp/seed_demo.py /tmp/qazaqmetal-demo-assets')
+    sftp.put(str(project), '/opt/qazaqmetal/incoming/project.zip')
+    command("echo '"+sha+"  /opt/qazaqmetal/incoming/project.zip' | sha256sum --check --status")
+    sftp.put('.github/scripts/provision.py','/opt/qazaqmetal/incoming/provision.py')
+    command('python3 /opt/qazaqmetal/incoming/provision.py ' + sha)
     # Wait for public ACME certificate; no TLS bypass.
     for attempt in range(60):
         try:
@@ -84,27 +75,12 @@ try:
             except Exception:
                 time.sleep(3)
         else:raise RuntimeError('Role portal HTTPS not healthy: '+portal)
-    # Read only first-login flags; existing personal passwords stay unchanged.
-    flags_code = "from app.db import SessionLocal,User,Organization; from sqlalchemy import select; import json; db=SessionLocal(); org=db.scalar(select(Organization).where(Organization.code=='DEMO')); rows=db.scalars(select(User).where(((User.employee_number.in_(['01','02'])) & (User.organization_id==org.id)) | User.username.in_(['partner01','partner02']))).all(); print(json.dumps({(u.employee_number if u.role=='member' else u.username):u.must_change_password for u in rows})); db.close()"
-    flags = json.loads(command('cd /opt/qazaqmetal/current && docker compose exec -T api python -c '+shlex.quote(flags_code)).strip().splitlines()[-1])
-    results=[]
-    created_sessions=[]
-    for identifier in ('01','02','partner01','partner02'):
-        if not flags[identifier]:
-            results.append({'account':identifier,'existing_personal_password':'preserved'})
-            continue
-        origin='https://'+(DOMAIN if identifier in ('01','02') else 'qazaqmetalpartners.109.235.119.144.sslip.io')
-        req=urllib.request.Request(origin+'/api/auth/login',data=json.dumps({'identifier':identifier,'password':'123456'}).encode(),headers={'Content-Type':'application/json','X-QM-Client':'web'})
-        with urllib.request.urlopen(req,timeout=20) as response:login=json.load(response)
-        assert login['user']['must_change_password'] is True
-        created_sessions.append(hashlib.sha256(login['token'].encode()).hexdigest())
-        req=urllib.request.Request(origin+'/api/auth/me',headers={'Authorization':'Bearer '+login['token']})
-        with urllib.request.urlopen(req,timeout=20) as response:assert json.load(response)['id']==login['user']['id']
-        results.append({'account':identifier,'login':'PASS','first_password_change':'required','session':'PASS'})
-    if created_sessions:
-        cleanup_code="from app.db import SessionLocal,Session; from sqlalchemy import delete; import json,sys; db=SessionLocal(); db.execute(delete(Session).where(Session.id.in_(json.load(sys.stdin)))); db.commit(); db.close(); print('Only verification sessions removed')"
-        command('cd /opt/qazaqmetal/current && docker compose exec -T api python -c '+shlex.quote(cleanup_code),json.dumps(created_sessions).encode())
-    Path('deployment-output/verification.json').write_text(json.dumps({'url':'https://'+DOMAIN,'https':'verified','health':health,'accounts':results},indent=2))
+    with urllib.request.urlopen('https://'+portal+'/main.dart.js',timeout=60) as response:
+        if hashlib.sha256(response.read()).digest() != hashlib.sha256((web/'main.dart.js').read_bytes()).digest():
+            raise RuntimeError('The admin portal is not serving this web build')
+    Path('deployment-output').mkdir(exist_ok=True)
+    Path('deployment-output/verification.json').write_text(json.dumps(
+        {'sha256':sha, 'https':'verified','health':health,'web':'verified'}, indent=2))
     print('DEPLOYMENT VERIFIED: https://'+DOMAIN,flush=True)
 finally:
     sftp.close();transport.close()

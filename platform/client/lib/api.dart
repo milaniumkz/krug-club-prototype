@@ -358,8 +358,8 @@ class Api extends ChangeNotifier {
 
   Future<dynamic> importMembers(XFile file, String org) async {
     final bytes = await file.readAsBytes();
-    if (bytes.length > 1024 * 1024) {
-      throw ApiError(413, 'Файл не больше 1 МБ');
+    if (bytes.length > 8 * 1024 * 1024) {
+      throw ApiError(413, 'Файл не больше 8 МБ');
     }
     final req =
         http.MultipartRequest(
@@ -386,6 +386,8 @@ String human(dynamic value) =>
       'member': 'Участник',
       'partner': 'Партнёр',
       'admin': 'Администратор',
+      'organization': 'Организация',
+      'organization_deleted': 'Организация удалена',
       'active': 'Активен',
       'blocked': 'Заблокирован',
       'dismissed': 'Уволен',
