@@ -65,7 +65,7 @@ with SessionLocal() as db:
     for i,entry in enumerate(definitions,1):
         partner=db.scalar(select(Partner).where(Partner.name==entry['name']))
         if partner:continue
-        partner=Partner(name=entry['name']);db.add(partner);db.flush()
+        partner=Partner(name=entry['name'],fixture_org_id=org.id);db.add(partner);db.flush()
         owner=User(username='partner0'+str(i),partner_id=partner.id,name='Демо-кабинет партнёра '+str(i),role='partner',password_hash=hash_password(initial),must_change_password=True)
         db.add(owner);db.flush()
         common={'name':entry['name'],'description':entry['description'],'category':entry['category'],'address':entry['address'],'hours':entry['hours'],'latitude':entry['lat'],'longitude':entry['lon'],'organization_ids':[org.id]}

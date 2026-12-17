@@ -30,6 +30,10 @@ class Organization(Base):
 
 class Partner(Base):
     __tablename__ = 'partners'
+    city: Mapped[str] = mapped_column(String(120), default='')
+    description: Mapped[str] = mapped_column(String(2000), default='')
+    contacts: Mapped[str] = mapped_column(String(500), default='')
+    fixture_org_id: Mapped[str | None] = mapped_column(String(36))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     name: Mapped[str] = mapped_column(String(240))
@@ -184,7 +188,8 @@ class Notification(Base):
     __table_args__ = (UniqueConstraint('user_id', 'event_key'),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
-    venue_id: Mapped[str] = mapped_column(ForeignKey('resources.id'))
+    venue_id: Mapped[str | None] = mapped_column(ForeignKey('resources.id'))
+    partner_id: Mapped[str | None] = mapped_column(ForeignKey('partners.id'))
     event_key: Mapped[str] = mapped_column(String(100))
     kind: Mapped[str] = mapped_column(String(24))
     title: Mapped[str] = mapped_column(String(240))
@@ -220,3 +225,5 @@ class PartnerBlock(Base):
     __tablename__ = 'organization_partner_blocks'
     organization_id: Mapped[str] = mapped_column(ForeignKey('organizations.id'), primary_key=True)
     partner_id: Mapped[str] = mapped_column(ForeignKey('partners.id'), primary_key=True)
+    reason: Mapped[str | None] = mapped_column(String(400))
+    event_key: Mapped[str | None] = mapped_column(String(100))

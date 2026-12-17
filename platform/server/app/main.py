@@ -27,7 +27,7 @@ from .member_import import read_members, template_bytes
 from .middleware import Protection
 from .catalog_db import get_catalog_db
 from sqlalchemy.ext.asyncio import AsyncSession
-from .notifications import offer_approved, moderation_reviewed
+from .notifications import offer_approved, moderation_reviewed, partner_blocked, announce_partner
 from .db import PushDevice, Notification
 from starlette.concurrency import run_in_threadpool
 from .db import (Audit, Favorite, LoginAttempt, Organization, Partner, PartnerBlock, Resource,
@@ -96,7 +96,7 @@ def scope(user, resource):
         raise HTTPException(404, 'Объект не найден')
 
 
-def active_data(payload, organization_id=None):
+def active_data(payload):
     if not payload:
         return False
     today = datetime.now(timezone(timedelta(hours=5))).date().isoformat()
@@ -104,12 +104,16 @@ def active_data(payload, organization_id=None):
         return False
     if payload.get('ends_on') and payload['ends_on'] < today:
         return False
-    return not payload.get('organization_ids') or organization_id in payload['organization_ids']
+    return True
+
+
+def public_payload(data):
+    return {k: v for k, v in data.items() if k != 'organization_ids'} if data else data
 
 
 def resource_json(r, revision=None):
     result = dict(id=r.id, kind=r.kind, partner_id=r.partner_id, venue_id=r.venue_id,
-                  data=r.published, version=r.version, enabled=r.enabled, deleted=r.deleted)
+                  data=public_payload(r.published), version=r.version, enabled=r.enabled, deleted=r.deleted)
     if revision:
         result['revision'] = revision_json(revision)
     return result
@@ -120,13 +124,13 @@ def privilege_json(resource):
     if resource.kind == 'venue':
         percent = resource.published.get('percent')
         result['kind'] = 'offer'
-        result['data'] = {**resource.published, 'name': f'Клубная скидка {percent}%',
+        result['data'] = {**result['data'], 'name': f'Клубная скидка {percent}%',
                           'name_kk': f'Клубтық жеңілдік {percent}%'}
     return result
 
 
 def revision_json(r):
-    return dict(id=r.id, resource_id=r.resource_id, author_id=r.author_id, data=r.payload,
+    return dict(id=r.id, resource_id=r.resource_id, author_id=r.author_id, data=public_payload(r.payload),
                 action=r.action, base_version=r.base_version, status=r.status,
                 reason=r.reason, created_at=r.created_at.isoformat()+'Z', reviewed_at=(r.reviewed_at.isoformat()+'Z') if r.reviewed_at else None)
 
@@ -144,29 +148,34 @@ def blocked_partners(org_id):
     return select(PartnerBlock.partner_id).where(PartnerBlock.organization_id == org_id)
 
 
-def public_venues(db, user, venue_id=None, favorites_only=False, *, organization_id=None, include_blocked=False):
-    org_id = organization_id if organization_id is not None else user.organization_id
+def shared_partners(org_id):
+    return or_(Partner.fixture_org_id.is_(None), Partner.fixture_org_id == org_id)
+
+
+def public_venues(db, user, venue_id=None, favorites_only=False, *, partner_id=None, include_blocked=False):
+    org_id = user.organization_id
     rows = db.scalars(select(Resource).join(Partner, Partner.id == Resource.partner_id)
                       .where(Resource.kind == 'venue', Resource.published.is_not(None),
                              Resource.enabled.is_(True), Resource.deleted.is_(False),
-                             Partner.active.is_(True),
+                             Partner.active.is_(True), shared_partners(org_id),
+                             *([Partner.id == partner_id] if partner_id else []),
                              *([] if include_blocked else [Resource.partner_id.not_in(blocked_partners(org_id))]),
                              *([Resource.id == venue_id] if venue_id else []),
                              *([Resource.id.in_(select(Favorite.venue_id).where(Favorite.user_id == user.id))]
                                if favorites_only else []))).all()
     return [r for r in rows if active_data(
         {k:v for k,v in r.published.items() if k not in ('starts_on','ends_on')}
-        if r.published.get('percent') is not None else r.published, org_id)]
+        if r.published.get('percent') is not None else r.published)]
 
 
 def offers_for(db, user, venue_id):
     venue = db.get(Resource, venue_id)
     if venue and venue.published and venue.published.get('percent') is not None:
-        return [venue] if active_data(venue.published, user.organization_id) else []
+        return [venue] if active_data(venue.published) else []
     return [r for r in db.scalars(select(Resource).where(
         Resource.kind == 'offer', Resource.venue_id == venue_id,
         Resource.enabled.is_(True), Resource.deleted.is_(False),
-        Resource.published.is_not(None))).all() if active_data(r.published, user.organization_id)]
+        Resource.published.is_not(None))).all() if active_data(r.published)]
 
 
 @app.get('/api/health')
@@ -208,6 +217,9 @@ def push_config(request: Request, platform: Literal['android', 'ios', 'web'] = '
         return {'enabled': False}
     # Client metadata is public; never expose the server service-account document.
     role = portal_role(request) or 'member'
+    # Organization web clients share the public Firebase web registration.
+    if role == 'admin' and platform == 'web':
+        role = 'partner'
     if role not in ('member', 'partner'):
         return {'enabled': False}
     try:
@@ -391,7 +403,7 @@ def catalog_page(q: str = '', category: str = '', favorites_only: bool = False, 
             if r.latitude is None or not (south <= r.latitude <= north and west <= r.longitude <= east):
                 continue
         result = resource_json(r)
-        result['offers'] = [privilege_json(r)] if d.get('percent') is not None and active_data(d, user.organization_id) else []
+        result['offers'] = [privilege_json(r)] if d.get('percent') is not None and active_data(d) else []
         result['distance_km'] = None
         if latitude is not None and longitude is not None and r.latitude is not None:
             lat1, lat2 = math.radians(latitude), math.radians(r.latitude)
@@ -408,7 +420,7 @@ def catalog_page(q: str = '', category: str = '', favorites_only: bool = False, 
             Resource.enabled.is_(True), Resource.deleted.is_(False),
             Resource.published.is_not(None))).all()
         for offer in offers:
-            if by_id[offer.venue_id]['data'].get('percent') is None and active_data(offer.published, user.organization_id):
+            if by_id[offer.venue_id]['data'].get('percent') is None and active_data(offer.published):
                 by_id[offer.venue_id]['offers'].append(resource_json(offer))
     response = JSONResponse({'items': page, 'total': len(results)})
     if cache_key is not None:
@@ -448,7 +460,7 @@ def catalog_detail(resource_id: str, user=Depends(member), db=Depends(get_db)):
         Resource.enabled.is_(True), Resource.deleted.is_(False), Resource.published.is_not(None))).all()
     banners_visible = feature_enabled(db, 'banners')
     return dict(**resource_json(r), offers=[privilege_json(o) for o in offers_for(db, user, r.id)],
-        banners=[resource_json(b) for b in banners if banners_visible and active_data(b.published, user.organization_id)])
+        banners=[resource_json(b) for b in banners if banners_visible and active_data(b.published)])
 
 
 @app.get('/api/banners')
@@ -459,7 +471,7 @@ def banners(user=Depends(member), db=Depends(get_db)):
     return [resource_json(r) for r in db.scalars(select(Resource).where(
         Resource.kind == 'banner', Resource.enabled.is_(True), Resource.deleted.is_(False),
         Resource.published.is_not(None))).all()
-        if r.venue_id in venues and active_data(r.published, user.organization_id)]
+        if r.venue_id in venues and active_data(r.published)]
 
 
 @app.get('/api/me/favorites')
@@ -532,11 +544,13 @@ def scan(body: S.ScanIn, request: Request, user=Depends(member), db=Depends(get_
 
 
 @app.get('/api/workspace/resources')
-def workspace_resources(kind: str = '', user=Depends(manager), db=Depends(get_db)):
+def workspace_resources(kind: str = '', organization_id: str = '', user=Depends(manager), db=Depends(get_db)):
     query = (select(Resource).join(Partner).where(Partner.deleted_at.is_(None))
              .order_by(Resource.created_at.desc()))
     if user.role == 'partner':
         query = query.where(Resource.partner_id == user.partner_id)
+    elif organization_id:
+        query = query.where(shared_partners(organization_id), Resource.partner_id.not_in(blocked_partners(organization_id)))
     if kind:
         query = query.where(Resource.kind == kind)
     resources = db.scalars(query).all()
@@ -569,8 +583,6 @@ def validate_payload(db, resource, payload):
             raise HTTPException(422, 'Для скидки нужны процент и условия')
         if resource.kind == 'banner' and not payload['image']:
             raise HTTPException(422, 'Загрузите изображение баннера')
-    for org_id in payload['organization_ids']:
-        require(db.get(Organization, org_id), 'Организация не найдена')
     if payload['image'] and not (UPLOADS / Path(payload['image']).name).is_file():
         raise HTTPException(422, 'Изображение не найдено. Загрузите заново')
 
@@ -617,11 +629,13 @@ def revise_resource(resource_id: str, body: S.RevisionIn, user=Depends(manager),
 
 
 @app.get('/api/admin/moderation')
-def moderation(status: str = 'pending', start: date | None = None, end: date | None = None,
+def moderation(organization_id: str = '', status: str = 'pending', start: date | None = None, end: date | None = None,
                user=Depends(admin), db=Depends(get_db)):
     entries = db.execute(period(select(Revision, Resource).join(Resource, Resource.id == Revision.resource_id)
                          .join(Partner, Partner.id == Resource.partner_id)
-                         .where(Revision.status == status, Partner.deleted_at.is_(None)),
+                         .where(Revision.status == status, Partner.deleted_at.is_(None),
+                                *([shared_partners(organization_id), Resource.partner_id.not_in(
+                                    blocked_partners(organization_id))] if organization_id else [])),
                          Revision.created_at, start, end).order_by(Revision.created_at)).all()
     return [dict(**revision_json(revision), resource=resource_json(resource))
             for revision, resource in entries]
@@ -808,34 +822,58 @@ def directory(partners_only: bool = False, user=Depends(ready_user), db=Depends(
         raise HTTPException(403, 'Нужен доступ организации')
     employees = [] if partners_only else db.scalars(select(User).where(User.role == 'member',
                            User.organization_id == user.organization_id).order_by(User.name))
-    partner_ids = {v.partner_id for v in public_venues(db, user, include_blocked=True)}
+    query = select(Partner).where(Partner.active.is_(True), shared_partners(user.organization_id)).order_by(Partner.name)
+    partners = db.scalars(query)
     if partners_only:
-        blocked = set(db.scalars(blocked_partners(user.organization_id)))
-        partners = db.scalars(select(Partner).where(
-            Partner.id.in_(partner_ids | blocked), Partner.deleted_at.is_(None)).order_by(Partner.name))
-        return dict(partners=[dict(id=p.id, name=p.name, blocked=p.id in blocked,
-                                   available=p.id in partner_ids) for p in partners])
-    partners = db.scalars(select(Partner).where(Partner.id.in_(partner_ids)).order_by(Partner.name))
+        blocked = dict(db.execute(select(PartnerBlock.partner_id, PartnerBlock.reason).where(
+            PartnerBlock.organization_id == user.organization_id)).all())
+        return dict(partners=[dict(id=p.id, name=p.name, city=p.city, blocked=p.id in blocked,
+                                   reason=blocked.get(p.id)) for p in partners])
     return dict(employees=[dict(name=u.name, number=u.employee_number, status=u.status) for u in employees],
                 partners=[dict(name=p.name) for p in partners])
+
+
+def partner_profile(p):
+    return dict(id=p.id, name=p.name, active=p.active, city=p.city, contacts=p.contacts, description=p.description)
+
+
+@app.get('/api/organization/partners/{partner_id}')
+def organization_partner(partner_id: str, user=Depends(ready_user), db=Depends(get_db)):
+    organization_manager(user)
+    partner = require(db.scalar(select(Partner).where(Partner.id == partner_id, Partner.active.is_(True),
+                      shared_partners(user.organization_id))), 'Партнёр больше недоступен')
+    block = db.get(PartnerBlock, (user.organization_id, partner_id))
+    venues = public_venues(db, user, partner_id=partner_id, include_blocked=True)
+    result = []
+    for venue in venues:
+        data = dict(venue.published)
+        data.pop('organization_ids', None)
+        data['offers'] = [dict(name=o.published.get('name'), percent=o.published.get('percent'),
+                               terms=o.published.get('terms'), starts_on=o.published.get('starts_on'),
+                               ends_on=o.published.get('ends_on')) for o in offers_for(db, user, venue.id)]
+        result.append(data)
+    return dict(**partner_profile(partner), blocked=bool(block), reason=block.reason if block else None, venues=result)
 
 
 @app.put('/api/organization/partners/{partner_id}/block')
 def set_partner_block(partner_id: str, body: S.PartnerBlockIn, user=Depends(ready_user), db=Depends(get_db)):
     organization_manager(user)
     org_id = user.organization_id
-    live_org(db, org_id)
+    org = live_org(db, org_id)
     current = db.get(PartnerBlock, (org_id, partner_id))
     if body.blocked and not current:
-        if not any(v.partner_id == partner_id for v in public_venues(db, user)):
-            raise HTTPException(404, 'Партнёр недоступен этой организации')
-        db.add(PartnerBlock(organization_id=org_id, partner_id=partner_id))
+        require(db.scalar(select(Partner.id).where(Partner.id == partner_id, Partner.active.is_(True),
+                shared_partners(org_id))), 'Партнёр недоступен этой организации')
+        block = PartnerBlock(organization_id=org_id, partner_id=partner_id, reason=body.reason,
+                             event_key='partner_blocked:' + str(uuid.uuid4()))
+        db.add(block)
+        partner_blocked(db, block, org)
     elif not body.blocked and current:
         db.delete(current)
     else:
         return {'blocked': body.blocked}
     audit(db, user, 'partner_blocked_local' if body.blocked else 'partner_unblocked_local',
-          partner_id, organization_id=org_id)
+          partner_id, organization_id=org_id, reason=body.reason if body.blocked else None)
     session_events.publish(db, 'catalog')
     db.commit()
     return {'blocked': body.blocked}
@@ -943,12 +981,11 @@ def partners(organization_id: str = '', user=Depends(admin), db=Depends(get_db))
     if organization_id:
         org = require(db.get(Organization, organization_id))
         blocked = set(db.scalars(blocked_partners(organization_id)))
-        offered = {v.partner_id for v in public_venues(db, None, organization_id=org.id, include_blocked=True)}
-        query = query.where(Partner.id.in_(offered | blocked))
+        query = query.where(shared_partners(org.id), Partner.active.is_(True))
     venues = dict(db.execute(select(Resource.partner_id, func.count()).where(
         Resource.kind == 'venue', Resource.deleted.is_(False)).group_by(Resource.partner_id)).all())
     accounts = set(db.scalars(select(User.partner_id).where(User.role == 'partner', User.status == 'active')))
-    return [dict(id=r.id, name=r.name, active=r.active, blocked=r.id in blocked,
+    return [dict(**partner_profile(r), blocked=r.id in blocked,
                  venue_count=venues.get(r.id, 0), has_access=r.id in accounts)
             for r in db.scalars(query.order_by(Partner.name))]
 
@@ -958,15 +995,22 @@ def add_partner(body: S.PartnerIn, user=Depends(admin), db=Depends(get_db)):
     r = Partner(**body.model_dump())
     db.add(r)
     db.flush()
+    announce_partner(db, r)
     audit(db, user, 'partner_created', r.id)
     db.commit()
-    return dict(id=r.id, name=r.name, active=r.active)
+    return partner_profile(r)
 
 
 @app.put('/api/admin/partners/{partner_id}')
 def edit_partner(partner_id: str, body: S.PartnerIn, user=Depends(admin), db=Depends(get_db)):
     r = live_partner(db, partner_id)
+    was_active = r.active
     r.name, r.active = body.name, body.active
+    for field in ('city', 'description', 'contacts'):
+        if field in body.model_fields_set:
+            setattr(r, field, getattr(body, field))
+    if r.active and not was_active:
+        announce_partner(db, r)
     if not body.active:
         session_events.publish(db, 'partner:'+partner_id)
     session_events.publish(db, 'catalog')
@@ -1230,7 +1274,7 @@ def workspace_options(user=Depends(manager), db=Depends(get_db)):
     if user.role == 'partner':
         partners = partners.where(Partner.id == user.partner_id)
     return {'partners': [dict(id=p.id, name=p.name) for p in db.scalars(partners).all()],
-            'organizations': [dict(id=o.id, name=o.name) for o in db.scalars(select(Organization).where(Organization.active.is_(True))).all()]}
+            'organizations': [] if user.role == 'partner' else [dict(id=o.id, name=o.name) for o in db.scalars(select(Organization).where(Organization.active.is_(True))).all()]}
 
 
 
@@ -1273,7 +1317,7 @@ def notifications(q: str = '', kind: str = '', read: bool | None = None,
     if read is not None:
         query = query.where(Notification.read_at.is_not(None) if read else Notification.read_at.is_(None))
     query = query.order_by(Notification.created_at.desc(), Notification.id).offset(offset).limit(limit)
-    return [dict(id=n.id, venue_id=n.venue_id, kind=n.kind, title=n.title, title_kk=n.title_kk,
+    return [dict(id=n.id, venue_id=n.venue_id, partner_id=n.partner_id, kind=n.kind, title=n.title, title_kk=n.title_kk,
         body=n.body, body_kk=n.body_kk, read=n.read_at is not None, created_at=n.created_at.isoformat()+'Z') for n in db.scalars(query)]
 
 
@@ -1282,7 +1326,7 @@ def read_notification(notification_id: str, user=Depends(ready_user), db=Depends
     notification = require(db.scalar(select(Notification).where(Notification.id == notification_id, Notification.user_id == user.id)))
     notification.read_at = now()
     db.commit()
-    return {'ok': True}
+    return {'ok': True, 'kind': notification.kind, 'partner_id': notification.partner_id}
 
 
 if WEB.is_dir():

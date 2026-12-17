@@ -121,7 +121,7 @@ def test_banner_only_notifies_favorites_after_approval_and_send_time_unfavorite_
         assert not push_eligible(db, db.get(User, notice.user_id), notice)
 
 
-def test_new_venue_goes_only_to_active_members_in_allowed_organizations(world):
+def test_new_venue_goes_to_active_members_across_organizations(world):
     from datetime import timedelta
     from app.db import Organization, now
     from app.security import hash_password
@@ -154,6 +154,7 @@ def test_new_venue_goes_only_to_active_members_in_allowed_organizations(world):
             people.append(u)
         db.commit()
         allowed_extra = people[0].id
+        other_active = people[3].id
     a, p = login(c, "admin"), login(c, "owner")
     venue = submit(c, p, percent=10, terms="Условия", organization_ids=[ids["org"]])
     with factory() as db:
@@ -168,7 +169,7 @@ def test_new_venue_goes_only_to_active_members_in_allowed_organizations(world):
             )
         ).all()
         member = db.scalar(select(User).where(User.employee_number == "1001"))
-        assert {n.user_id for n in notices} == {member.id, allowed_extra}
+        assert {n.user_id for n in notices} == {member.id, allowed_extra, other_active}
         assert all(push_eligible(db, db.get(User, n.user_id), n) for n in notices)
         assert all(db.get(User, n.user_id).role == "member" for n in notices)
 

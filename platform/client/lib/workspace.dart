@@ -1,3 +1,4 @@
+import 'partner_info.dart';
 import 'admin_filters.dart';
 import 'i18n.dart';
 import 'app_settings.dart';
@@ -70,7 +71,36 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   void openPendingNotification() {
     if (mounted && widget.api.notificationsRequested) {
       widget.api.notificationsRequested = false;
-      setState(() => page = 'notifications');
+      if (widget.api.isOrganization) {
+        final id = widget.api.notificationId;
+        widget.api.notificationId = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) return;
+          if (id != null && RegExp(r'^[a-zA-Z0-9-]+$').hasMatch(id)) {
+            try {
+              final notice = await widget.api.post(
+                '/me/notifications/$id/read',
+              );
+              if (!mounted) return;
+              if (notice['kind'] == 'new_partner') {
+                await route(
+                  context,
+                  OrganizationPartnerPage(
+                    api: widget.api,
+                    id: s(notice['partner_id']),
+                  ),
+                );
+                return;
+              }
+            } catch (e) {
+              if (mounted) toast(context, e);
+            }
+          }
+          if (mounted) await route(context, NotificationsPage(api: widget.api));
+        });
+      } else {
+        setState(() => page = 'notifications');
+      }
     }
   }
 
@@ -266,12 +296,10 @@ Json editData(Json row) {
 Choices contentChoices(Api api) => {
   if (api.user?['role'] == 'admin') 'partner_id': {},
   if (api.user?['role'] == 'admin') 'organization_id': {},
-  'audience': {'all': 'Все организации', 'limited': 'Выбранные организации'},
   'image': {'yes': 'С фото', 'no': 'Без фото'},
 };
 
 bool contentMatches(Json data, Json resource, Filters f) {
-  final orgs = data['organization_ids'] as List? ?? [];
   return containsQuery(f, [
         data['name'],
         data['name_kk'],
@@ -283,11 +311,7 @@ bool contentMatches(Json data, Json resource, Filters f) {
       ]) &&
       fits(f, 'partner_id', s(resource['partner_id'])) &&
       fits(f, 'category', s(data['category'])) &&
-      fits(f, 'image', s(data['image']).isEmpty ? 'no' : 'yes') &&
-      fits(f, 'audience', orgs.isEmpty ? 'all' : 'limited') &&
-      (!f.containsKey('organization_id') ||
-          orgs.isEmpty ||
-          orgs.contains(f['organization_id']));
+      fits(f, 'image', s(data['image']).isEmpty ? 'no' : 'yes');
 }
 
 class ResourceList extends StatelessWidget {
@@ -339,9 +363,17 @@ class ResourceList extends StatelessWidget {
           ) &&
           fits(f, 'discount', data['percent'] == null ? 'no' : 'yes');
     },
-    load: (_) async {
-      if (kind != 'venue') return api.get('/workspace/resources?kind=$kind');
-      final all = rows(await api.get('/workspace/resources'));
+    load: (f) async {
+      final path = Uri(
+        path: '/workspace/resources',
+        queryParameters: {
+          if (kind != 'venue') 'kind': kind,
+          if (f.containsKey('organization_id'))
+            'organization_id': f['organization_id'],
+        },
+      ).toString();
+      if (kind != 'venue') return api.get(path);
+      final all = rows(await api.get(path));
       final discounts = <String, Json>{};
       for (final row in all) {
         if (row['kind'] == 'offer' &&
@@ -566,10 +598,9 @@ class ResourceEditor extends StatefulWidget {
 class _ResourceEditorState extends State<ResourceEditor> {
   final controllers = <String, TextEditingController>{};
   String image = '', partner = '', venue = '';
-  List<String> organizations = [];
   bool busy = false, loaded = false;
   String? error;
-  List<Json> partners = [], venues = [], orgs = [];
+  List<Json> partners = [], venues = [];
   final names = {
     'name': 'Название',
     'description': 'Описание',
@@ -600,7 +631,6 @@ class _ResourceEditorState extends State<ResourceEditor> {
     image = s(d['image']);
     partner = widget.initialPartner ?? s(widget.row?['partner_id']);
     venue = s(widget.row?['venue_id']);
-    organizations = (d['organization_ids'] as List? ?? []).map(s).toList();
     init();
   }
 
@@ -649,7 +679,6 @@ class _ResourceEditorState extends State<ResourceEditor> {
         }
       }
       final options = await widget.api.get('/workspace/options');
-      orgs = rows(options['organizations']);
       partners = rows(options['partners']);
       if (partner.isEmpty && partners.length == 1) {
         partner = s(partners.first['id']);
@@ -704,7 +733,6 @@ class _ResourceEditorState extends State<ResourceEditor> {
         }
       }
       d['image'] = image;
-      d['organization_ids'] = organizations;
       if (widget.row == null) {
         await widget.api.post('/workspace/resources', {
           'kind': widget.kind,
@@ -910,29 +938,8 @@ class _ResourceEditorState extends State<ResourceEditor> {
                 label: const AppText('Загрузить фотографию / баннер'),
               ),
               const SizedBox(height: 16),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: const AppText('Доступность для организаций'),
-                subtitle: AppText(
-                  organizations.isEmpty
-                      ? 'Все подключённые организации'
-                      : 'Выбрано: ${organizations.length}',
-                ),
-                children: orgs
-                    .map(
-                      (o) => CheckboxListTile(
-                        title: AppText(s(o['name'])),
-                        value: organizations.contains(o['id']),
-                        onChanged: (v) => setState(() {
-                          if (v == true) {
-                            organizations.add(s(o['id']));
-                          } else {
-                            organizations.remove(o['id']);
-                          }
-                        }),
-                      ),
-                    )
-                    .toList(),
+              const AppText(
+                'Предложения доступны всем организациям, кроме тех, которые заблокировали партнёра.',
               ),
               const SizedBox(height: 16),
               if (error != null)
@@ -1541,6 +1548,15 @@ Future<String?> askText(BuildContext context, String title) async {
   return result;
 }
 
+Choices cityChoices(List<Json> items) {
+  final cities = {for (final item in items) s(item['city'])}..remove('');
+  return cities.isEmpty
+      ? {}
+      : {
+          'city': {for (final city in cities) city: city},
+        };
+}
+
 class OrganizationCabinet extends StatelessWidget {
   final Api api;
   const OrganizationCabinet({super.key, required this.api});
@@ -1551,6 +1567,13 @@ class OrganizationCabinet extends StatelessWidget {
     child: Scaffold(
       appBar: AppBar(
         title: Text(s(api.user!['name'])),
+        actions: [
+          IconButton(
+            tooltip: tx('Уведомления'),
+            onPressed: () => route(context, NotificationsPage(api: api)),
+            icon: const Icon(Icons.notifications_outlined),
+          ),
+        ],
         bottom: TabBar(
           tabs: [
             Tab(text: tx('Сотрудники')),
@@ -1567,11 +1590,17 @@ class OrganizationCabinet extends StatelessWidget {
             choices: const {
               'status': {'yes': 'Заблокированы', 'no': 'Доступны'},
             },
+            extraChoices: cityChoices,
             load: (_) async => (await api.get(
               '/organization/directory?partners_only=true',
             ))['partners'],
             matches: (item, f) =>
-                containsQuery(f, [item['name']]) &&
+                containsQuery(f, [
+                  item['name'],
+                  item['city'],
+                  item['reason'],
+                ]) &&
+                fits(f, 'city', s(item['city'])) &&
                 fits(f, 'status', item['blocked'] == true ? 'yes' : 'no'),
             builder: (items, refresh, bar, footer) => RefreshIndicator(
               onRefresh: refresh,
@@ -1582,49 +1611,10 @@ class OrganizationCabinet extends StatelessWidget {
                 itemBuilder: (context, index) {
                   if (index == 0) return bar;
                   if (index > items.length) return footer;
-                  final item = items[index - 1];
-                  final blocked = item['blocked'] == true;
-                  final action = blocked ? 'Разблокировать' : 'Блокировать';
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Panel(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          AppText(s(item['name']), style: titleStyle(20)),
-                          AppText(
-                            blocked
-                                ? 'Заблокирован для нашей организации'
-                                : 'Доступен сотрудникам',
-                          ),
-                          TextButton.icon(
-                            icon: Icon(blocked ? Icons.lock_open : Icons.block),
-                            label: AppText(action),
-                            onPressed: () async {
-                              if (!await confirm(
-                                context,
-                                '${tx(action)} «${item["name"]}»?',
-                                blocked
-                                    ? 'Сотрудники снова увидят предложения, если партнёр предоставляет их организации.'
-                                    : 'Все заведения партнёра и QR-коды станут недоступны только сотрудникам вашей организации.',
-                              )) {
-                                return;
-                              }
-                              try {
-                                await api.request(
-                                  'PUT',
-                                  '/organization/partners/${item["id"]}/block',
-                                  {'blocked': !blocked},
-                                );
-                                await refresh();
-                              } catch (e) {
-                                if (context.mounted) toast(context, e);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
+                  return PartnerCard(
+                    api: api,
+                    item: items[index - 1],
+                    refresh: refresh,
                   );
                 },
               ),
@@ -1678,6 +1668,7 @@ class EntitiesPage extends StatelessWidget {
     key: ValueKey(kind),
     api: api,
     path: '/admin/$kind',
+    extraChoices: cityChoices,
     choices: {
       'active': enabledStates,
       if (kind == 'organizations')
@@ -1694,7 +1685,15 @@ class EntitiesPage extends StatelessWidget {
       },
     },
     matches: (r, f) =>
-        containsQuery(f, [r['name'], r['code'], r['login']]) &&
+        containsQuery(f, [
+          r['name'],
+          r['code'],
+          r['login'],
+          r['city'],
+          r['contacts'],
+          r['description'],
+        ]) &&
+        fits(f, 'city', s(r['city'])) &&
         fits(
           f,
           'active',
@@ -1751,6 +1750,7 @@ class EntitiesPage extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 8),
+                  if (s(e['city']).isNotEmpty) Text(s(e['city'])),
                   if (kind == 'organizations') ...[
                     Text(
                       '${s(e["code"])} · ${tx(e["active"] == true ? "Активна" : "Отключена")}',
@@ -1874,6 +1874,10 @@ class EntityForm extends StatefulWidget {
 class _EntityFormState extends State<EntityForm> {
   late final name = TextEditingController(text: s(widget.row?['name'])),
       code = TextEditingController(text: s(widget.row?['code']));
+  late final profile = {
+    for (final key in ['city', 'description', 'contacts'])
+      key: TextEditingController(text: s(widget.row?[key])),
+  };
   late bool active = widget.row?['active'] != false;
   bool busy = false;
   String? error;
@@ -1881,6 +1885,9 @@ class _EntityFormState extends State<EntityForm> {
   void dispose() {
     name.dispose();
     code.dispose();
+    for (final c in profile.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -1906,6 +1913,30 @@ class _EntityFormState extends State<EntityForm> {
               ),
             ),
           ),
+        if (widget.kind == 'partners')
+          for (final field in profile.entries)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: TextField(
+                controller: field.value,
+                maxLines: field.key == 'description' ? 3 : 1,
+                maxLength: const {
+                  'city': 120,
+                  'description': 2000,
+                  'contacts': 500,
+                }[field.key],
+                decoration: InputDecoration(
+                  counterText: '',
+                  labelText: tx(
+                    const {
+                      'city': 'Город',
+                      'description': 'Описание',
+                      'contacts': 'Контакты',
+                    }[field.key]!,
+                  ),
+                ),
+              ),
+            ),
         SwitchListTile(
           title: const AppText('Доступ разрешён'),
           subtitle: const AppText(
@@ -1926,6 +1957,9 @@ class _EntityFormState extends State<EntityForm> {
                   try {
                     final d = {
                       'name': name.text,
+                      if (widget.kind == 'partners')
+                        for (final field in profile.entries)
+                          field.key: field.value.text.trim(),
                       'active': active,
                       if (widget.kind == 'organizations') 'code': code.text,
                     };

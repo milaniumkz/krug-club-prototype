@@ -47,7 +47,7 @@ def test_cache_is_organization_scoped_and_favorites_are_not_shared(world):
         row.published = {**row.published, "organization_ids": [world[2]["org"]]}
         db.commit()
     assert client.get("/api/catalog", headers=member).json()["total"] == 1
-    assert client.get("/api/catalog", headers=second).json()["total"] == 0
+    assert client.get("/api/catalog", headers=second).json()["total"] == 1
     assert (
         client.put("/api/me/favorites/" + venue["id"], headers=member).status_code
         == 200

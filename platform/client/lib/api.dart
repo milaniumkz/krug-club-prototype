@@ -32,6 +32,7 @@ class Api extends ChangeNotifier {
   String? token;
   Json? user;
   bool loading = true;
+  String? notificationId;
   bool notificationsRequested = false;
   void openNotifications() {
     notificationsRequested = true;

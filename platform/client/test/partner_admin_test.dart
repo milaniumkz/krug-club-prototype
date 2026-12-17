@@ -61,7 +61,7 @@ void main() {
     }
 
     await tap('Добавить');
-    await tester.enterText(find.byType(TextField), 'Cafe');
+    await tester.enterText(find.byType(TextField).first, 'Cafe');
     await tap('Сохранить');
     expect(find.text('Cafe'), findsOneWidget);
     expect(find.text('Добавить заведение'), findsOneWidget);
@@ -73,7 +73,7 @@ void main() {
       await tester.pumpAndSettle();
     }
     await tap('Редактировать');
-    await tester.enterText(find.byType(TextField), 'New cafe');
+    await tester.enterText(find.byType(TextField).first, 'New cafe');
     await tap('Сохранить');
     expect(find.text('New cafe'), findsOneWidget);
     await tap('Удалить');

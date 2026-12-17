@@ -73,6 +73,12 @@ void main() {
                   case '/api/organization/partners/p1/block':
                     expect(request.method, 'PUT');
                     blocked = jsonDecode(request.body)['blocked'];
+                    if (blocked) {
+                      expect(
+                        jsonDecode(request.body)['reason'],
+                        'Нарушение условий',
+                      );
+                    }
                     return reply({'blocked': blocked});
                   default:
                     throw StateError('Unexpected request ${request.url}');
@@ -98,6 +104,12 @@ void main() {
       await tester.pumpAndSettle();
       await tap('Партнёры');
       await tap('Блокировать');
+      await tap('Продолжить');
+      expect(blocked, isFalse);
+      await tester.enterText(
+        find.byType(TextFormField).last,
+        'Нарушение условий',
+      );
       await tap('Продолжить');
       expect(blocked, isTrue);
       await tap('Разблокировать');

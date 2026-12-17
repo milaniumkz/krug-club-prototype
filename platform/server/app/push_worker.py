@@ -12,14 +12,14 @@ from .db import Notification, Organization, PushDelivery, PushDevice, SessionLoc
 
 def message_for(notice, device, user):
     kk = device.language == 'kk'
-    host = os.getenv('PARTNER_HOST' if user.role == 'partner' else 'MEMBER_HOST', '')
+    host = os.getenv({'partner':'PARTNER_HOST', 'organization':'ADMIN_HOST'}.get(user.role, 'MEMBER_HOST'), '')
     if not host or '/' in host or ':' in host:
         raise ValueError('Configure the public push portal host')
     link = 'https://' + host + '/?notification=' + notice.id
     return {'token': device.token,
         'notification': {'title': notice.title_kk if kk else notice.title,
                          'body': notice.body_kk if kk else notice.body},
-        'data': {'venue_id': notice.venue_id, 'notification_id': notice.id, 'kind': notice.kind},
+        'data': {'venue_id': notice.venue_id or '', 'notification_id': notice.id, 'kind': notice.kind},
         'android': {'notification': {'channel_id': 'partner_updates' if user.role == 'partner' else 'union_updates' if notice.kind == 'new_venue' else 'favorite_offers'}},
         'apns': {'payload': {'aps': {'sound': 'default'}}},
         'webpush': {'headers': {'TTL': '86400'}, 'fcm_options': {'link': link},

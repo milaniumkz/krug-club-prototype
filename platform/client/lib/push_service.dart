@@ -51,6 +51,7 @@ class PushService extends ChangeNotifier {
     busy = true;
     if (pendingOpen) {
       pendingOpen = false;
+      api.notificationId = Uri.base.queryParameters['notification'];
       api.openNotifications();
     }
     try {

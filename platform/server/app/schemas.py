@@ -74,7 +74,8 @@ class ResourceData(Strict):
     terms: str = Field(default='', max_length=4000)
     starts_on: date | None = None
     ends_on: date | None = None
-    organization_ids: list[str] = Field(default_factory=list, max_length=100)
+    # Accept old clients, but never persist audience selections.
+    organization_ids: list[str] = Field(default_factory=list, exclude=True)
 
     @model_validator(mode='after')
     def check_fields(self):
@@ -121,9 +122,19 @@ class ReplyIn(Strict):
 
 class PartnerBlockIn(Strict):
     blocked: bool
+    reason: str = Field(default='', max_length=400)
+
+    @model_validator(mode='after')
+    def require_reason(self):
+        if self.blocked and len(self.reason) < 3:
+            raise ValueError('Укажите причину блокировки')
+        return self
 
 
 class PartnerIn(Strict):
+    city: str = Field(default='', max_length=120)
+    description: str = Field(default='', max_length=2000)
+    contacts: str = Field(default='', max_length=500)
     name: str = Field(min_length=2, max_length=240)
     active: bool = True
 

@@ -205,7 +205,7 @@ def test_pending_content_cannot_bypass_ownership_or_validation(world):
                                  'latitude': 120, 'longitude': 50}}).status_code == 422
 
 
-def test_expired_offer_and_org_restriction_do_not_apply(world):
+def test_expired_offer_rejected_but_legacy_audience_ignored(world):
     c, _, _, m, venue, offer, qr = setup_catalog(world)
     with world[1]() as db:
         resource = db.get(Resource, offer['id'])
@@ -216,7 +216,7 @@ def test_expired_offer_and_org_restriction_do_not_apply(world):
         resource = db.get(Resource, offer['id'])
         resource.published = {**resource.published, 'ends_on': None, 'organization_ids': ['other-organization']}
         db.commit()
-    assert c.post('/api/scan', headers=m, json={'code': qr, 'request_id': str(uuid.uuid4())}).status_code == 409
+    assert c.post('/api/scan', headers=m, json={'code': qr, 'request_id': str(uuid.uuid4())}).status_code == 200
 
 
 def test_validation_never_echoes_password(world):

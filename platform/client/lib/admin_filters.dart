@@ -34,7 +34,7 @@ const filterLabels = {
   'enabled': 'Видимость',
   'category': 'Категория',
   'discount': 'Скидка',
-  'audience': 'Доступность',
+  'city': 'Город',
   'image': 'Изображение',
   'employees': 'Сотрудники',
   'venues': 'Заведения',

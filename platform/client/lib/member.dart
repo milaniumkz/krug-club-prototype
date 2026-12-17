@@ -1,3 +1,4 @@
+import 'partner_info.dart';
 import 'admin_filters.dart';
 import 'i18n.dart';
 import 'app_settings.dart';
@@ -1757,9 +1758,12 @@ class NotificationsPage extends StatelessWidget {
               path: '/me/notifications',
               dates: true,
               paginated: true,
-              choices: const {
+              choices: {
                 'read': {'true': 'Прочитанные', 'false': 'Непрочитанные'},
                 'kind': {
+                  if (api.isOrganization) 'new_partner': 'Новый партнёр',
+                  if (api.user?['role'] == 'partner')
+                    'partner_blocked': 'Блокировка партнёра',
                   'new_venue': 'Новое заведение',
                   'new_banner': 'Баннер',
                   'discount_increased': 'Скидка увеличена',
@@ -1805,7 +1809,16 @@ class NotificationsPage extends StatelessWidget {
                                   '/me/notifications/${n['id']}/read',
                                 );
                                 if (context.mounted) {
-                                  if (api.user?['role'] == 'member') {
+                                  if (api.isOrganization &&
+                                      n['kind'] == 'new_partner') {
+                                    await route(
+                                      context,
+                                      OrganizationPartnerPage(
+                                        api: api,
+                                        id: s(n['partner_id']),
+                                      ),
+                                    );
+                                  } else if (api.user?['role'] == 'member') {
                                     await route(
                                       context,
                                       VenuePage(api: api, id: s(n['venue_id'])),

@@ -14,9 +14,10 @@ def _fanout(db, venue, resource, kind, title, title_kk, body, body_kk, favorites
             PartnerBlock.partner_id == venue.partner_id)))
     if favorites_only:
         query = query.join(Favorite, Favorite.user_id == User.id).where(Favorite.venue_id == venue.id)
-    restrictions = [p.get('organization_ids', []) for p in (venue.published, resource.published)]
+    if partner.fixture_org_id:
+        query = query.where(User.organization_id == partner.fixture_org_id)
     people = [u for u in db.scalars(query) if (not u.member_until or u.member_until >= now())
-              and not any(ids and u.organization_id not in ids for ids in restrictions)]
+              ]
     key = kind+':'+resource.id+':'+str(resource.version)
     existing = set(db.scalars(select(Notification.user_id).where(Notification.event_key == key)))
     notices = [Notification(user_id=u.id, venue_id=venue.id, event_key=key, kind=kind,
@@ -100,7 +101,50 @@ def moderation_reviewed(db, resource, revision):
     _save_notices(db, notices)
 
 
+def announce_partner(db, partner):
+    if not partner.active or partner.fixture_org_id:
+        return
+    key = 'new_partner:' + partner.id
+    recipients = select(User.id).join(Organization).where(
+        User.role == 'organization', User.status == 'active', Organization.active.is_(True),
+        User.id.not_in(select(Notification.user_id).where(Notification.event_key == key)),
+        User.organization_id.not_in(select(PartnerBlock.organization_id).where(
+            PartnerBlock.partner_id == partner.id)))
+    summary = ' · '.join(v for v in (partner.name, partner.city, partner.description[:160]) if v)
+    _save_notices(db, [Notification(
+        user_id=uid, partner_id=partner.id, event_key=key, kind='new_partner',
+        title='Добавлен новый партнёр', title_kk='Жаңа серіктес қосылды',
+        body=summary, body_kk=summary) for uid in db.scalars(recipients)])
+
+
+def partner_blocked(db, block, org):
+    recipients = db.scalars(select(User.id).where(
+        User.partner_id == block.partner_id, User.role == 'partner', User.status == 'active'))
+    notices = [Notification(
+        user_id=user_id, partner_id=block.partner_id, event_key=block.event_key, kind='partner_blocked',
+        title='Организация ограничила доступ', title_kk='Ұйым қолжетімділікті шектеді',
+        body=f'«{org.name}» заблокировала ваши заведения для своих сотрудников. Причина: {block.reason}',
+        body_kk=f'«{org.name}» өз қызметкерлері үшін мекемелеріңізді бұғаттады. Себебі: {block.reason}')
+        for user_id in recipients]
+    _save_notices(db, notices)
+
+
 def push_eligible(db, user, notice):
+    if notice.kind in ('partner_blocked', 'new_partner'):
+        partner = db.get(Partner, notice.partner_id)
+        if not partner or not partner.active or user.status != 'active' or user.id != notice.user_id:
+            return False
+        if notice.kind == 'new_partner':
+            if user.role != 'organization' or not user.organization_id or partner.fixture_org_id:
+                return False
+            org = db.get(Organization, user.organization_id)
+            return bool(org and org.active and not db.get(PartnerBlock, (org.id, partner.id)))
+        if user.role != 'partner' or user.partner_id != partner.id:
+            return False
+        # A later block has a new key. Never deliver an obsolete reason.
+        return db.scalar(select(PartnerBlock.organization_id).join(Organization).where(
+            PartnerBlock.partner_id == user.partner_id, PartnerBlock.event_key == notice.event_key,
+            Organization.active.is_(True))) is not None
     venue = db.get(Resource, notice.venue_id)
     if not venue:
         return False
@@ -112,8 +156,7 @@ def push_eligible(db, user, notice):
     org = db.get(Organization, user.organization_id) if user.organization_id else None
     if not org or not org.active or db.get(PartnerBlock, (org.id, venue.partner_id)):
         return False
-    allowed = venue.published.get('organization_ids', [])
-    if allowed and user.organization_id not in allowed:
+    if partner.fixture_org_id and partner.fixture_org_id != org.id:
         return False
     if notice.kind == 'new_venue':
         return True
@@ -127,9 +170,8 @@ def push_eligible(db, user, notice):
         resource = db.get(Resource, resource_id)
         if not resource or resource.deleted or not resource.enabled or not resource.published:
             return False
-        limits = resource.published.get('organization_ids', [])
         today = datetime.now(timezone(timedelta(hours=5))).date().isoformat()
-        if (limits and user.organization_id not in limits) or (resource.published.get('ends_on') and resource.published['ends_on'] < today):
+        if resource.published.get('ends_on') and resource.published['ends_on'] < today:
             return False
         return db.get(Favorite, (user.id, notice.venue_id)) is not None
     return False

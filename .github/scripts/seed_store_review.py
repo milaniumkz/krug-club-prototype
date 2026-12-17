@@ -19,7 +19,7 @@ with SessionLocal() as db:
         db.add(org)
     partner = db.get(Partner, identifier('partner'))
     if partner is None:
-        partner = Partner(id=identifier('partner'), name='ДЕМО · Партнёр для проверки магазинами')
+        partner = Partner(id=identifier('partner'), fixture_org_id=org.id, name='ДЕМО · Партнёр для проверки магазинами')
         db.add(partner)
     db.flush()
     for role in ('member', 'partner'):
