@@ -34,7 +34,8 @@ class Api extends ChangeNotifier {
   bool loading = true;
   String? notificationId;
   bool notificationsRequested = false;
-  void openNotifications() {
+  void openNotifications([String? id]) {
+    notificationId = id;
     notificationsRequested = true;
     notifyListeners();
   }

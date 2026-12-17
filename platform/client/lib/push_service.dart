@@ -12,10 +12,11 @@ import 'i18n.dart';
 class PushService extends ChangeNotifier {
   static PushService? current;
   final Api api;
-  final void Function(String) onForeground;
+  final void Function(String, String?) onForeground;
   bool busy = false, initialized = false, listened = false;
   String? registered, vapidKey;
   String status = 'Включите уведомления о новых заведениях и предложениях';
+  String? pendingId = Uri.base.queryParameters['notification'];
   bool pendingOpen = Uri.base.queryParameters.containsKey('notification');
   PushService(this.api, {required this.onForeground});
   String get platform => kIsWeb
@@ -34,7 +35,7 @@ class PushService extends ChangeNotifier {
   Future<void> sync({bool requestPermission = false}) async {
     if (api.user == null) {
       registered = null;
-      onForeground('');
+      onForeground('', null);
       return;
     }
     if (!appSettings.feature('push')) {
@@ -51,8 +52,8 @@ class PushService extends ChangeNotifier {
     busy = true;
     if (pendingOpen) {
       pendingOpen = false;
-      api.notificationId = Uri.base.queryParameters['notification'];
-      api.openNotifications();
+      api.openNotifications(pendingId);
+      pendingId = null;
     }
     try {
       if (!initialized) {
@@ -95,12 +96,14 @@ class PushService extends ChangeNotifier {
               message.notification?.title,
               message.notification?.body,
             ].whereType<String>().join('\n'),
+            message.data['notification_id'] as String?,
           );
         });
-        FirebaseMessaging.onMessageOpenedApp.listen((_) {
+        FirebaseMessaging.onMessageOpenedApp.listen((message) {
           if (api.user != null) {
-            api.openNotifications();
+            api.openNotifications(message.data['notification_id'] as String?);
           } else {
+            pendingId = message.data['notification_id'] as String?;
             pendingOpen = true;
           }
         });
@@ -111,7 +114,9 @@ class PushService extends ChangeNotifier {
               .timeout(const Duration(seconds: 15))
               .then<void>((initial) {
                 if (initial != null && api.user?['id'] == owner) {
-                  api.openNotifications();
+                  api.openNotifications(
+                    initial.data['notification_id'] as String?,
+                  );
                 }
               }, onError: (Object _) {}),
         );

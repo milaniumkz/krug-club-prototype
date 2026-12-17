@@ -117,4 +117,44 @@ void main() {
       expect(blocked, isFalse);
     },
   );
+
+  testWidgets('organization push opens the referenced partner profile', (
+    tester,
+  ) async {
+    final api =
+        Api(
+            client: MockClient((r) async {
+              switch (r.url.path) {
+                case '/api/organization/accounts':
+                  return reply({'items': [], 'total': 0});
+                case '/api/me/notifications/event-1/read':
+                  expect(r.method, 'POST');
+                  return reply({'kind': 'new_partner', 'partner_id': 'cafe'});
+                case '/api/organization/partners/cafe':
+                  return reply({
+                    'id': 'cafe',
+                    'name': 'Coffee',
+                    'city': 'Семей',
+                    'contacts': 'info@example.com',
+                    'venues': [],
+                  });
+                default:
+                  throw StateError('Unexpected request ${r.url}');
+              }
+            }),
+          )
+          ..user = {
+            'role': 'organization',
+            'organization_id': 'o1',
+            'name': 'Organization',
+          };
+    await tester.pumpWidget(MaterialApp(home: WorkspaceShell(api: api)));
+    await tester.pumpAndSettle();
+    api.openNotifications('event-1');
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Coffee'), findsOneWidget);
+    expect(find.text('Семей'), findsOneWidget);
+    expect(find.text('info@example.com'), findsOneWidget);
+  });
 }

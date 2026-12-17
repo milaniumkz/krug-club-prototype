@@ -78,7 +78,7 @@ void main() {
               'must_change_password': false,
             };
       addTearDown(api.dispose);
-      final service = PushService(api, onForeground: (_) {});
+      final service = PushService(api, onForeground: (_, _) {});
       await service.sync().timeout(const Duration(seconds: 3));
       expect(launch.isCompleted, isFalse);
       expect(calls, contains('Messaging#getInitialMessage'));

@@ -98,6 +98,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           }
           if (mounted) await route(context, NotificationsPage(api: widget.api));
         });
+        WidgetsBinding.instance.ensureVisualUpdate();
       } else {
         setState(() => page = 'notifications');
       }

@@ -31,7 +31,7 @@ Future<void> main() async {
   unawaited(appSettings.start(api.fetchAppConfig));
   PushService(
     api,
-    onForeground: (message) {
+    onForeground: (message, id) {
       if (message.isEmpty) {
         appMessenger.currentState?.hideCurrentSnackBar();
         return;
@@ -41,7 +41,7 @@ Future<void> main() async {
           content: Text(message),
           action: SnackBarAction(
             label: tx('Открыть'),
-            onPressed: api.openNotifications,
+            onPressed: () => api.openNotifications(id),
           ),
         ),
       );
