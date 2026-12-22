@@ -1,3 +1,4 @@
+import 'club_dashboard.dart';
 import 'partner_info.dart';
 import 'admin_filters.dart';
 import 'i18n.dart';
@@ -141,7 +142,10 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
         case 'notifications':
           return NotificationsPage(api: widget.api);
         case 'overview':
-          return StatsPage(api: widget.api);
+          return StatsPage(
+            api: widget.api,
+            navigate: (key) => setState(() => page = key),
+          );
         case 'venue':
         case 'offer':
         case 'banner':
@@ -1320,7 +1324,8 @@ class ModerationPage extends StatelessWidget {
 
 class StatsPage extends StatefulWidget {
   final Api api;
-  const StatsPage({super.key, required this.api});
+  final ValueChanged<String>? navigate;
+  const StatsPage({super.key, required this.api, this.navigate});
   @override
   State<StatsPage> createState() => _StatsPageState();
 }
@@ -1358,28 +1363,39 @@ class _StatsPageState extends State<StatsPage> {
   @override
   Widget build(BuildContext context) => LoadView(
     key: ValueKey('$start|$end|$venue|$scope'),
-    load: () async => [
-      await widget.api.get(
+    load: () async {
+      final result = await widget.api.get(
         '/workspace/stats?${Uri(queryParameters: scope).query}&venue_id=$venue${start == null ? '' : '&start=${start!.toIso8601String().split('T').first}'}${end == null ? '' : '&end=${end!.toIso8601String().split('T').first}'}',
-      ),
-      await widget.api.get('/workspace/resources'),
-    ],
+      );
+      return [
+        result,
+        result['venue_options'] ?? await widget.api.get('/workspace/resources'),
+      ];
+    },
     builder: (data, refresh) {
       final stats = Json.from(data[0] as Map);
       final venues = rows(data[1])
           .where(
             (v) =>
-                v['kind'] == 'venue' &&
+                (v['kind'] == 'venue' || v['kind'] == null) &&
                 fits(scope, 'partner_id', s(v['partner_id'])),
           )
           .toList();
       return ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          if (stats['summary'] != null)
+            ClubDashboard(
+              data: Json.from(stats['summary']),
+              refresh: refresh,
+              navigate: widget.navigate,
+            ),
           AppText(
             widget.api.user!['role'] == 'partner'
                 ? 'Результаты заведений'
-                : 'Результаты клуба',
+                : stats['summary'] == null
+                ? 'Результаты клуба'
+                : 'Операции за период',
             style: titleStyle(30),
           ),
           const SizedBox(height: 20),
@@ -1468,13 +1484,26 @@ class _StatsPageState extends State<StatsPage> {
               ...venues.map(
                 (v) => DropdownMenuItem(
                   value: s(v['id']),
-                  child: AppText(s(editData(v)['name'])),
+                  child: AppText(s(v['name'] ?? editData(v)['name'])),
                 ),
               ),
             ],
             onChanged: (v) => setState(() => venue = v ?? ''),
           ),
           const SizedBox(height: 22),
+          if (stats['top_orgs'] != null && stats['total_uses'] > 0) ...[
+            DashboardPair(
+              left: ClubRanking(
+                title: 'Организации',
+                entries: rows(stats['top_orgs']),
+              ),
+              right: ClubRanking(
+                title: 'Партнёры',
+                entries: rows(stats['top_partners']),
+              ),
+            ),
+            const SizedBox(height: 22),
+          ],
           AppText('По заведениям', style: titleStyle(23)),
           ...rows(stats['venues']).map(
             (v) => ListTile(
@@ -1488,6 +1517,8 @@ class _StatsPageState extends State<StatsPage> {
           ),
           const SizedBox(height: 18),
           AppText('Операции', style: titleStyle(23)),
+          if (stats['total_uses'] > 500)
+            const AppText('В списке и CSV показаны последние 500 операций'),
           if ((stats['operations'] as List).isEmpty)
             const Empty('Применений за выбранный период нет'),
           ...rows(stats['operations']).map(

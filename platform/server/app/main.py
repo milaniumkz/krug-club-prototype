@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError, TimeoutError as PoolTimeout
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from . import dashboard
 from . import schemas as S
 from . import session_events, catalog_cache, catalog_db
 from .member_import import read_members, template_bytes
@@ -765,6 +766,8 @@ def stats(start: date | None = None, end: date | None = None, venue_id: str = ''
     query = select(Visit)
     if user.role == 'partner':
         query = query.where(Visit.partner_id == user.partner_id)
+    if user.role == 'admin':
+        query = dashboard.club_visits(query)
     if partner_id and user.role == 'admin':
         query = query.where(Visit.partner_id == partner_id)
     if venue_id:
@@ -786,7 +789,16 @@ def stats(start: date | None = None, end: date | None = None, venue_id: str = ''
     days = {str(day): count for day, count in db.execute(query.with_only_columns(
         local_day, func.count(Visit.id)).group_by(local_day)).all()}
     visits = db.scalars(query.order_by(Visit.created_at.desc()).limit(500)).all()
-    return {'total_uses': total, 'unique_members': unique,
+    extra = {}
+    if user.role == 'admin':
+        options = db.execute(select(Resource.id, Resource.partner_id, Resource.published['name'].as_string())
+                             .join(Partner).where(Resource.kind == 'venue', *dashboard.real_partners())
+                             .order_by(Resource.created_at.desc()))
+        extra = dict(summary=dashboard.summary(db),
+                     venue_options=[dict(id=i, partner_id=p, name=n) for i, p, n in options if n],
+                     top_orgs=dashboard.leaders(db, query, Organization, Visit.organization_id),
+                     top_partners=dashboard.leaders(db, query, Partner, Visit.partner_id))
+    return {**extra, 'total_uses': total, 'unique_members': unique,
             'venues': venues, 'days': days,
             'operations': [visit_json(v, private=user.role == 'admin') for v in visits]}
 
