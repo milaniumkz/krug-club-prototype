@@ -1,6 +1,12 @@
 name: Inspect QMET demonstration records
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        default: inventory
+        options: [inventory, archive_demo, archive_all]
+        description: 'Inventory or retire archived demo accounts (archive_all includes retired store review)'
 permissions:
   contents: read
 concurrency:
@@ -16,4 +22,5 @@ jobs:
       - run: pip install paramiko==4.0.0
       - run: python .github/scripts/demo_remote.py
         env:
+          MODE: ${{ inputs.mode }}
           DEPLOY_SSH_PASSWORD: ${{ secrets.DEPLOY_SSH_PASSWORD }}
