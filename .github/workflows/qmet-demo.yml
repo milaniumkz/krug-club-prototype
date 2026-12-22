@@ -1,0 +1,19 @@
+name: Inspect QMET demonstration records
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qazaqmetal-production-deploy
+  cancel-in-progress: false
+jobs:
+  inventory:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install paramiko==4.0.0
+      - run: python .github/scripts/demo_remote.py
+        env:
+          DEPLOY_SSH_PASSWORD: ${{ secrets.DEPLOY_SSH_PASSWORD }}
