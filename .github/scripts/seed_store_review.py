@@ -31,7 +31,7 @@ with SessionLocal() as db:
     partner.deleted_at = None
     partner.fixture_org_id = org.id
     db.flush()
-    for role in ('member', 'partner'):
+    for role in (('partner',) if '--partner-only' in sys.argv else ('member', 'partner')):
         user = db.get(User, identifier(role + '-user'))
         password = credentials[role]['password']
         if user is None:

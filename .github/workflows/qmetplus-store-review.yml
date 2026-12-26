@@ -1,6 +1,14 @@
 name: Prepare isolated QMET+ store review accounts
 on:
   workflow_dispatch:
+    inputs:
+      portal:
+        description: Review accounts to prepare
+        type: choice
+        default: both
+        options:
+          - both
+          - partner
 permissions:
   contents: read
 concurrency:
@@ -20,4 +28,5 @@ jobs:
         env:
           DEPLOY_SSH_PASSWORD: ${{ secrets.DEPLOY_SSH_PASSWORD }}
           STORE_REVIEW_CREDENTIALS: ${{ secrets.STORE_REVIEW_CREDENTIALS }}
+          REVIEW_PORTAL: ${{ inputs.portal }}
         run: python .github/scripts/publish_legal.py --review-accounts
