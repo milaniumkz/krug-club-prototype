@@ -1,3 +1,4 @@
+import 'cooperation.dart';
 import 'club_dashboard.dart';
 import 'partner_info.dart';
 import 'admin_filters.dart';
@@ -269,6 +270,8 @@ String revisionStatus(Json row) {
   final r = row['revision'];
   if (r == null) return row['data'] == null ? 'Черновик' : 'Опубликовано';
   switch (r['status']) {
+    case 'awaiting_partner':
+      return 'Ожидает согласия партнёра';
     case 'pending':
       return r['action'] == 'delete' ? 'Удаление на модерации' : 'На модерации';
     case 'rejected':
@@ -331,6 +334,7 @@ class ResourceList extends StatelessWidget {
       ...contentChoices(api),
       'enabled': {'yes': 'Показаны', 'no': 'Скрыты', 'deleted': 'Удалены'},
       'status': {
+        'awaiting_partner': 'Ожидает согласия партнёра',
         'pending': 'На модерации',
         'rejected': 'Отклонено',
         'approved': 'Опубликовано',
@@ -424,7 +428,10 @@ class ResourceList extends StatelessWidget {
 
         ...data.map((row) {
           final d = editData(row),
-              pending = row['revision']?['status'] == 'pending';
+              pending = [
+                'pending',
+                'awaiting_partner',
+              ].contains(row['revision']?['status']);
           return Padding(
             padding: const EdgeInsets.only(bottom: 14),
             child: Panel(
@@ -471,6 +478,16 @@ class ResourceList extends StatelessWidget {
                       fontSize: 12,
                     ),
                   ),
+                  if (row['revision']?['status'] == 'awaiting_partner' &&
+                      api.user?['role'] == 'partner')
+                    DelegatedConsentButton(
+                      api: api,
+                      revisionId: row['revision']['id'],
+                      refresh: refresh,
+                    ),
+                  if (row['revision']?['agreement_status'] == 'confirmed')
+                    const AppText('Подписано обеими сторонами в приложении'),
+                  AgreementHistoryButton(api: api, resourceId: s(row['id'])),
                   const SizedBox(height: 8),
                   AppText(
                     s(
@@ -738,21 +755,38 @@ class _ResourceEditorState extends State<ResourceEditor> {
         }
       }
       d['image'] = image;
+      final isPartner = widget.api.user?['role'] == 'partner';
+      Json? consent;
+      if (isPartner) {
+        final doc = await widget.api.post('/workspace/agreement-preview', {
+          'kind': widget.kind,
+          'venue_id': widget.kind == 'venue' ? null : venue,
+          'resource_id': widget.row?['id'],
+          'data': d,
+        });
+        if (!mounted) return;
+        consent = await requestConsent(context, widget.api, Json.from(doc));
+        if (consent == null) return;
+      }
       if (widget.row == null) {
         await widget.api.post('/workspace/resources', {
           'kind': widget.kind,
           'partner_id': partner.isEmpty ? null : partner,
           'venue_id': widget.kind == 'venue' ? null : venue,
           'data': d,
+          'consent': ?consent,
         });
       } else {
         await widget.api.post(
           '/workspace/resources/${widget.row!["id"]}/revisions',
-          {'action': 'publish', 'data': d},
+          {'action': 'publish', 'data': d, 'consent': ?consent},
         );
       }
       if (mounted) {
-        toast(context, 'Отправлено на модерацию');
+        toast(
+          context,
+          isPartner ? 'Отправлено на модерацию' : 'Ожидает согласия партнёра',
+        );
         Navigator.pop(context);
       }
     } catch (e) {
@@ -950,7 +984,11 @@ class _ResourceEditorState extends State<ResourceEditor> {
               if (error != null)
                 AppText(error!, style: const TextStyle(color: Colors.red)),
               ActionButton(
-                busy ? 'Сохраняем…' : 'Отправить на модерацию',
+                busy
+                    ? 'Сохраняем…'
+                    : widget.api.user?['role'] == 'partner'
+                    ? 'Перейти к соглашению'
+                    : 'Отправить партнёру на согласование',
                 onPressed: busy || !loaded ? null : save,
                 icon: Icons.fact_check_outlined,
               ),
@@ -1177,6 +1215,7 @@ class ModerationPage extends StatelessWidget {
       'kind': {'venue': 'Заведение', 'offer': 'Скидка', 'banner': 'Баннер'},
       'action': {'delete': 'Удаление', 'publish': 'Публикация'},
       'status': {
+        'awaiting_partner': 'Ожидает согласия партнёра',
         'pending': 'На модерации',
         'approved': 'Одобрено',
         'rejected': 'Отклонено',
@@ -1264,6 +1303,20 @@ class ModerationPage extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 20),
+                  if (r['status'] == 'awaiting_partner')
+                    const AppText('Ожидает согласия партнёра'),
+                  if (r['agreement_status'] != null) ...[
+                    AppText(
+                      r['agreement_status'] == 'confirmed'
+                          ? 'Подписано обеими сторонами в приложении'
+                          : 'Согласие партнёра получено',
+                    ),
+                    AgreementHistoryButton(
+                      api: api,
+                      resourceId: s(r['resource_id']),
+                      revisionId: s(r['id']),
+                    ),
+                  ],
                   if (r['status'] == 'pending')
                     Wrap(
                       spacing: 12,
@@ -1272,8 +1325,12 @@ class ModerationPage extends StatelessWidget {
                           onPressed: () async {
                             if (!await confirm(
                               context,
-                              'Одобрить публикацию?',
-                              'Изменения станут видны участникам',
+                              r['action'] == 'delete'
+                                  ? 'Одобрить удаление?'
+                                  : 'Одобрить и согласовать?',
+                              r['action'] == 'delete'
+                                  ? 'Публикация будет удалена'
+                                  : 'Одобряя публикацию, я подтверждаю полномочия и принимаю соглашение от имени профсоюза. Решение и время будут сохранены.',
                             )) {
                               return;
                             }
@@ -1287,7 +1344,11 @@ class ModerationPage extends StatelessWidget {
                             }
                           },
                           icon: const Icon(Icons.check),
-                          label: const AppText('Одобрить'),
+                          label: AppText(
+                            r['action'] == 'delete'
+                                ? 'Одобрить'
+                                : 'Одобрить и согласовать',
+                          ),
                         ),
                         OutlinedButton.icon(
                           onPressed: () async {

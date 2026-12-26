@@ -9,10 +9,18 @@ from app.db import Resource, User, Visit, now
 from conftest import PERSONAL, TEMP, login
 
 
+def consent(client, headers, data, resource_id=None, kind='venue', venue_id=None):
+    result = client.post('/api/workspace/agreement-preview', headers=headers,
+                         json=dict(kind=kind, venue_id=venue_id, resource_id=resource_id, data=data))
+    assert result.is_success, result.text
+    return dict(accepted=True, version=result.json()['version'])
+
+
 def submit(client, headers, kind='venue', venue_id=None, partner_id=None, **data):
     payload = {'name': 'Заведение', 'category': 'Ресторан', 'address': 'Адрес 1', **data}
     r = client.post('/api/workspace/resources', headers=headers,
-                    json={'kind': kind, 'venue_id': venue_id, 'partner_id': partner_id, 'data': payload})
+                    json={'kind': kind, 'venue_id': venue_id, 'partner_id': partner_id, 'data': payload,
+                          'consent': consent(client, headers, payload, kind=kind, venue_id=venue_id)})
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -63,6 +71,7 @@ def test_member_cannot_manage_and_partner_is_isolated(world):
 def test_moderation_reject_then_approve_and_keep_live_version(world):
     c, a, p, m, venue, _, _ = setup_catalog(world)
     body = {'data': {**venue['revision']['data'], 'name': 'Новое имя'}}
+    body['consent'] = consent(c, p, body['data'], venue['id'])
     r = c.post(f'/api/workspace/resources/{venue["id"]}/revisions', headers=p, json=body)
     rev = r.json()['id']
     assert c.get('/api/catalog', headers=m).json()['items'][0]['data']['name'] == 'Заведение'

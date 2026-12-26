@@ -5,7 +5,7 @@ from sqlalchemy import select
 from app.db import Notification, Resource, User
 from app.notifications import push_eligible
 from conftest import login
-from test_system import submit, approve
+from test_system import submit, approve, consent
 
 
 def test_venue_has_discount_without_separate_offer_and_updates_atomically(world):
@@ -30,7 +30,7 @@ def test_venue_has_discount_without_separate_offer_and_updates_atomically(world)
     revision = c.post(
         "/api/workspace/resources/" + venue["id"] + "/revisions",
         headers=p,
-        json={"data": data},
+        json={"data": data, "consent": consent(c, p, data, venue["id"])},
     ).json()
     assert (
         c.get("/api/catalog/" + venue["id"], headers=m).json()["offers"][0]["data"][
@@ -211,7 +211,7 @@ def test_reduced_venue_discount_does_not_notify_favorites(world):
     revision = c.post(
         "/api/workspace/resources/" + venue["id"] + "/revisions",
         headers=p,
-        json={"data": data},
+        json={"data": data, "consent": consent(c, p, data, venue["id"])},
     ).json()
     assert (
         c.post(

@@ -93,6 +93,7 @@ class Resource(Base):
 
 
 class Revision(Base):
+    agreement: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     __tablename__ = 'revisions'
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     resource_id: Mapped[str] = mapped_column(ForeignKey('resources.id'), index=True)

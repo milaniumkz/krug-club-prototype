@@ -1,6 +1,6 @@
 from sqlalchemy import select
 from app.db import Notification, PushDelivery
-from test_system import setup_catalog, submit, approve
+from test_system import setup_catalog, submit, approve, consent
 
 
 def test_favorite_notifications_only_after_moderation_and_increase(world):
@@ -18,7 +18,8 @@ def test_favorite_notifications_only_after_moderation_and_increase(world):
     assert notices[0]['title_kk'] and notices[0]['body_kk']
     with world[1]() as db:
         assert len(db.scalars(select(PushDelivery)).all())==1
-    revision=c.post('/api/workspace/resources/'+new['id']+'/revisions',headers=p,json={'data':{'name':'Новая акция','percent':25,'terms':'Условия'}}).json()
+    data={'name':'Новая акция','percent':25,'terms':'Условия'}
+    revision=c.post('/api/workspace/resources/'+new['id']+'/revisions',headers=p,json={'data':data,'consent':consent(c,p,data,new['id'])}).json()
     assert len(favorites_notices())==1
     assert c.post('/api/admin/moderation/'+revision['id'],headers=a,json={'decision':'approve'}).status_code==200
     notices=favorites_notices();assert len(notices)==2

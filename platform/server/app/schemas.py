@@ -88,7 +88,13 @@ class ResourceData(Strict):
         return self
 
 
+class Acceptance(Strict):
+    accepted: bool = Field(strict=True)
+    version: str = Field(min_length=64, max_length=64)
+
+
 class ResourceIn(Strict):
+    consent: Acceptance | None = None
     kind: Literal['venue', 'offer', 'banner']
     partner_id: str | None = None
     venue_id: str | None = None
@@ -96,6 +102,7 @@ class ResourceIn(Strict):
 
 
 class RevisionIn(Strict):
+    consent: Acceptance | None = None
     action: Literal['publish', 'delete'] = 'publish'
     data: ResourceData
 
@@ -148,3 +155,10 @@ class PushDeviceIn(Strict):
     token: str = Field(min_length=20, max_length=4096)
     platform: Literal['android', 'ios', 'web']
     language: Literal['ru', 'kk'] = 'ru'
+
+
+class AgreementPreview(Strict):
+    kind: Literal['venue', 'offer', 'banner']
+    resource_id: str | None = None
+    venue_id: str | None = None
+    data: ResourceData

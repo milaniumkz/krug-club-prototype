@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError, TimeoutError as PoolTimeout
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from . import dashboard
+from . import dashboard, cooperation
 from . import schemas as S
 from . import session_events, catalog_cache, catalog_db
 from .member_import import read_members, template_bytes
@@ -132,6 +132,7 @@ def privilege_json(resource):
 
 def revision_json(r):
     return dict(id=r.id, resource_id=r.resource_id, author_id=r.author_id, data=public_payload(r.payload),
+                agreement_status=('confirmed' if r.agreement.get('approved_at') else 'accepted') if r.agreement else None,
                 action=r.action, base_version=r.base_version, status=r.status,
                 reason=r.reason, created_at=r.created_at.isoformat()+'Z', reviewed_at=(r.reviewed_at.isoformat()+'Z') if r.reviewed_at else None)
 
@@ -588,6 +589,76 @@ def validate_payload(db, resource, payload):
         raise HTTPException(422, 'Изображение не найдено. Загрузите заново')
 
 
+@app.post('/api/workspace/agreement-preview')
+def preview_agreement(body: S.AgreementPreview, user=Depends(manager), db=Depends(get_db)):
+    if body.resource_id:
+        resource = require(db.get(Resource, body.resource_id))
+        scope(user, resource)
+    else:
+        resource = Resource(kind=body.kind, partner_id=user.partner_id, venue_id=body.venue_id)
+    if user.role != 'partner':
+        raise HTTPException(403, 'Нужен кабинет партнёра')
+    payload = body.data.model_dump(mode='json')
+    validate_payload(db, resource, payload)
+    return cooperation.document(db, user, resource, payload, body.resource_id)
+
+
+def record_consent(db, user, resource, rev):
+    audit(db, user, 'partner_agreement_accepted', resource.id, revision_id=rev.id,
+          version=rev.agreement['version'], accepted_at=rev.agreement['accepted_at'])
+
+
+def submit_publication(db, user, resource, rev, consent, target=None):
+    if user.role == 'admin':
+        if consent is not None:
+            raise HTTPException(403, 'Нельзя дать согласие за партнёра')
+        rev.status = 'awaiting_partner'
+    else:
+        cooperation.accept(db, user, resource, rev, consent, target)
+
+
+@app.get('/api/workspace/resources/{resource_id}/agreements')
+def agreements(resource_id: str, user=Depends(manager), db=Depends(get_db)):
+    resource = require(db.get(Resource, resource_id))
+    scope(user, resource)
+    entries = db.scalars(select(Revision).where(Revision.resource_id == resource_id,
+                         Revision.agreement.is_not(None)).order_by(Revision.created_at.desc()))
+    return [dict(**r.agreement, revision_id=r.id, status=r.status, reason=r.reason) for r in entries]
+
+
+@app.get('/api/workspace/revisions/{revision_id}/consent')
+def preview_delegated(revision_id: str, user=Depends(manager), db=Depends(get_db)):
+    rev = require(db.get(Revision, revision_id))
+    resource = require(db.get(Resource, rev.resource_id))
+    scope(user, resource)
+    if rev.status != 'awaiting_partner':
+        raise HTTPException(409, 'Заявка уже рассмотрена')
+    return cooperation.document(db, user, resource, rev.payload, rev.id)
+
+
+@app.post('/api/workspace/revisions/{revision_id}/consent')
+def consent_delegated(revision_id: str, body: S.Acceptance, user=Depends(manager), db=Depends(get_db)):
+    if user.role != 'partner':
+        raise HTTPException(403, 'Нужен кабинет партнёра')
+    rid = require(db.scalar(select(Revision.resource_id).where(Revision.id == revision_id)))
+    resource = require(db.get(Resource, rid, with_for_update=True))
+    scope(user, resource)
+    rev = require(db.get(Revision, revision_id, with_for_update=True))
+    if rev.status != 'awaiting_partner' or resource.deleted or resource.version != rev.base_version:
+        raise HTTPException(409, 'Заявка уже рассмотрена или устарела')
+    if body.accepted:
+        validate_payload(db, resource, rev.payload)
+        cooperation.accept(db, user, resource, rev, body, rev.id)
+        record_consent(db, user, resource, rev)
+    else:
+        rev.status = 'rejected'
+        rev.reason = 'Партнёр отклонил заявку'
+        rev.reviewed_at = now()
+        audit(db, user, 'partner_agreement_declined', resource.id, revision_id=rev.id)
+    db.commit()
+    return revision_json(rev)
+
+
 @app.post('/api/workspace/resources', status_code=201)
 def create_resource(body: S.ResourceIn, user=Depends(manager), db=Depends(get_db)):
     partner_id = user.partner_id if user.role == 'partner' else body.partner_id
@@ -602,8 +673,11 @@ def create_resource(body: S.ResourceIn, user=Depends(manager), db=Depends(get_db
     db.add(resource)
     db.flush()
     revision = Revision(resource_id=resource.id, author_id=user.id, payload=payload, base_version=0)
+    submit_publication(db, user, resource, revision, body.consent)
     db.add(revision)
     db.flush()
+    if revision.agreement:
+        record_consent(db, user, resource, revision)
     audit(db, user, 'content_submitted', resource.id, revision_id=revision.id)
     db.commit()
     return resource_json(resource, revision)
@@ -615,15 +689,19 @@ def revise_resource(resource_id: str, body: S.RevisionIn, user=Depends(manager),
     scope(user, resource)
     if resource.deleted:
         raise HTTPException(409, 'Объект удалён')
-    if db.scalar(select(Revision.id).where(Revision.resource_id == resource_id, Revision.status == 'pending')):
+    if db.scalar(select(Revision.id).where(Revision.resource_id == resource_id, Revision.status.in_(['pending', 'awaiting_partner']))):
         raise HTTPException(409, 'Предыдущие изменения ещё на модерации')
     payload = body.data.model_dump(mode='json')
     if body.action == 'publish':
         validate_payload(db, resource, payload)
     revision = Revision(resource_id=resource.id, author_id=user.id, payload=payload,
                         action=body.action, base_version=resource.version)
+    if body.action == 'publish':
+        submit_publication(db, user, resource, revision, body.consent, resource.id)
     db.add(revision)
     db.flush()
+    if revision.agreement:
+        record_consent(db, user, resource, revision)
     audit(db, user, 'content_submitted', resource.id, revision_id=revision.id, action_type=body.action)
     db.commit()
     return revision_json(revision)
@@ -653,12 +731,16 @@ def review(revision_id: str, body: S.ReviewIn, user=Depends(admin), db=Depends(g
         raise HTTPException(409, 'Изменения уже рассмотрены или версия устарела')
     if body.decision == 'reject' and not body.reason:
         raise HTTPException(422, 'Укажите причину отклонения')
+    rev.reviewed_at = now()
     previous = dict(resource.published) if resource.published else None
     if body.decision == 'approve':
         if rev.action == 'delete':
             resource.deleted = True
             resource.qr_hash = None
         else:
+            cooperation.confirm(db, resource, rev, user)
+            audit(db, user, 'cooperation_confirmed', resource.id, revision_id=rev.id,
+                  version=rev.agreement['version'], approved_at=rev.agreement['approved_at'])
             validate_payload(db, resource, rev.payload)
             if resource.venue_id:
                 parent = db.get(Resource, resource.venue_id)
@@ -675,7 +757,6 @@ def review(revision_id: str, body: S.ReviewIn, user=Depends(admin), db=Depends(g
         rev.status = 'rejected'
     rev.reason = body.reason
     rev.moderator_id = user.id
-    rev.reviewed_at = now()
     moderation_reviewed(db, resource, rev)
     session_events.publish(db, 'catalog')
     audit(db, user, 'moderation_' + rev.status, resource.id, revision_id=rev.id, reason=body.reason)
@@ -972,7 +1053,7 @@ def remove_partner(partner_id: str, user=Depends(admin), db=Depends(get_db)):
     db.execute(update(Resource).where(Resource.partner_id == partner_id).values(
         deleted=True, enabled=False, qr_hash=None, version=Resource.version + 1))
     db.execute(update(Revision).where(Revision.resource_id.in_(resources),
-               Revision.status == 'pending').values(status='rejected', reason='Партнёр удалён',
+               Revision.status.in_(['pending', 'awaiting_partner'])).values(status='rejected', reason='Партнёр удалён',
                moderator_id=user.id, reviewed_at=partner.deleted_at))
     db.execute(delete(Favorite).where(Favorite.venue_id.in_(resources)))
     db.execute(delete(Session).where(Session.user_id.in_(accounts)))
